@@ -10,3 +10,6 @@ gullypark.db-shm
 
 # local tooling
 .claude/
+
+# local form draft
+SUBMISSION.md

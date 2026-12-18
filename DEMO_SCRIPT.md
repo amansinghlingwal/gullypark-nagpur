@@ -58,9 +58,13 @@ Tap **Confirm Parked**.
 
 ### 1:10 – Tab 3, Attendant (20 s)
 
-> "The live count comes from one person with any phone: the lane attendant, or a shopkeeper who volunteers. A car comes in, one tap."
+> "The live count needs no sensor. A warden on a round walks past, counts the empty bays and saves. Twenty seconds, then the next lane."
 
-Tap **+1 Car Entered**.
+Scroll to **Just walked past?**, tap **-1** once under "Empty car bays", tap **Save Recount**.
+
+> "In a busy lane a shopkeeper can also tap once per car."
+
+Scroll up, tap **+1 Car Entered**.
 
 > "Once a week they also count the cars parked on the main road."
 
@@ -74,7 +78,7 @@ Scroll to "Is it working?" and pause on the before/now bars. Then scroll to "Pil
 
 ### 1:55 – Close (10 s)
 
-> "It starts with a few lanes in Dharampeth and Sitabuldi: one printed board and one phone per lane. Then it grows lane by lane. No sensors, no cameras. Thank you."
+> "It starts with a few lanes in Dharampeth and Sitabuldi: one printed board per lane and one warden with a phone for the stretch. Then it grows lane by lane. No sensors, no cameras. Thank you."
 
 ## If you get extra time
 
@@ -92,6 +96,7 @@ No. The five lanes and their counts are samples, and "8.5 minutes saved" is an a
 The board itself tells them a legal lane is there, and the attendant can wave them in. An SMS or missed-call number is the next step and is not built.
 
 **Who pays the attendant?**
+One warden covers several lanes on a round, so this is one post per market area, not one per lane.
 Options to offer: the shopkeepers' association (they gain customers who can park), an NMC parking-warden post, or a small parking fee later. This is not decided.
 
 **Why would a driver trust it?**

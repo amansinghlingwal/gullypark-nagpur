@@ -5,7 +5,7 @@
 Main streets around Sitabuldi, Dharampeth and Sadar choke with kerb parking while legal side lanes
 nearby sit empty. GullyPark helps a driver **find** a legal side lane, **see** whether it has space
 right now, and **trust** it enough to park there. It needs no sensors or cameras: a printed board
-with a QR code at the lane mouth, and one person with a phone keeping the count.
+with a QR code at the lane mouth, and one warden with a phone who recounts each lane on a round.
 
 ## Run it (about two minutes)
 
@@ -65,7 +65,7 @@ $env:GULLYPARK_ADMIN_PIN = "your-admin-pin"
 |---|---|---|
 | Driver | `/` and `/lane/1` | See free bays, legal status and vehicle size; hold a bay for 10 minutes; get Google Maps directions; confirm parked. Phones open a simple list, wide screens a 3D map. English, Hindi and Marathi. |
 | Signboard | `/signboard?lane_id=1` | The printable kerb board with the QR code that opens the lane on a phone. |
-| Attendant | `/attendant` | One-tap "+1 car entered / left", sees holds and alerts, records the main-road kerb count. |
+| Attendant or patrol warden | `/attendant` | One-tap "+1 car entered / left", or a 20-second **recount of empty bays** on a walk past; sees holds and alerts; records the main-road kerb count. |
 | Resident / shopkeeper | `/resident` | One-tap feedback such as "gate blocked" or "all fine". |
 | NMC and traffic police | `/admin` | Kerb cars before vs now, search time saved, lane use, lane registry, rollout plan. |
 
@@ -74,15 +74,55 @@ A timed two-minute walkthrough is in [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
 ## How it answers the brief
 
 - **Works for everyday users:** scan a QR code, no app to install, no account, three languages, large buttons.
-- **Starts small, no expensive hardware:** one printed board and one phone per lane; a new lane is one form on the NMC page.
+- **Starts small, no expensive hardware:** one printed board per lane and one phone per warden; a new lane is one form on the NMC page.
+- **Does not need a person in every lane:** a warden on a round saves a recount of empty bays in each lane; drivers' own
+  "parked" and "lane is full" taps keep it honest in between; a lane nobody has checked for an hour is shown to drivers as not recently checked.
 - **Shows whether it is working:** main-road kerb counts before and after, time from hold to parked, and how full each lane is.
 
 ## Honest notes
 
 - **The lanes and numbers are sample data.** No real lane has been surveyed yet. The "minutes saved" figure uses an assumed baseline until real parks are timed, and the dashboard labels it "assumed". A quick tap on Confirm Parked during a demo is never counted as a measurement.
 - **The rollout to other districts is a plan,** not a result.
-- **The app speaks plain HTTP.** That is fine on one laptop. A real pilot must sit behind HTTPS so PINs and bay holds cannot be read on shared Wi-Fi.
+- **The app itself speaks plain HTTP.** That is fine on one laptop. Online it must sit behind HTTPS (the hosting steps below do that) so PINs and bay holds cannot be read on shared Wi-Fi.
+- **A driver's "parked" tap and a warden's "+1" for the same car count it twice.** The next recount corrects it.
 - **There is no option yet for people without a smartphone** beyond the board itself and the attendant.
+
+## Put it online (live demo URL)
+
+The repository carries a `Dockerfile` and a Render blueprint (`render.yaml`) for a free web service.
+
+1. Push this repository to GitHub.
+2. On [render.com](https://render.com): **New → Blueprint**, pick the repository.
+3. Render asks for two values: `GULLYPARK_STAFF_PIN` and `GULLYPARK_ADMIN_PIN`. Choose your own
+   (6 or more characters each, and different from each other). Anyone you give them to can use
+   the attendant and NMC pages.
+4. Wait for the first build, then open the address Render shows (`https://<name>.onrender.com`).
+5. Check the proxy setting once, with your own address and admin PIN in place of the two placeholders:
+
+   ```powershell
+   curl.exe -H "X-GullyPark-Key: YOUR-ADMIN-PIN" https://YOUR-NAME.onrender.com/api/whoami
+   ```
+
+   `address` must be your own public address and differ from `connection_from`. If the two are
+   equal, every visitor shares one request limit and one PIN lock-out.
+
+What to expect on the free plan:
+
+- The service sleeps after 15 minutes without visitors and takes about a minute to wake. Open the
+  link shortly before anyone needs it.
+- The disk is wiped on every restart, so the demo returns to the sample lanes and all counts start
+  again. That is fine for a demo and wrong for a pilot, which needs a paid disk or a hosted database.
+- The QR code on `/signboard` then points at the public address, so it opens on any phone.
+
+To run the same container on your own machine (Docker Desktop must be running):
+
+```powershell
+docker build -t gullypark .
+```
+
+```powershell
+docker run --rm -p 8000:8000 gullypark
+```
 
 ## Tests
 
@@ -90,7 +130,7 @@ A timed two-minute walkthrough is in [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-216 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
+229 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
 rate limits, request-size cap, security headers, input checks).
 
 ## Settings
@@ -104,6 +144,8 @@ All optional, read from the environment at start-up.
 | `GULLYPARK_DB` | `gullypark.db` | Where the SQLite database lives |
 | `GULLYPARK_RATE_LIMIT` | `on` | Set to `off` to disable per-address request limits |
 | `GULLYPARK_DOCS` | off | Set to `1` to publish the interactive API docs at `/docs` |
+| `GULLYPARK_CLIENT_IP_HEADER` | unset | Only behind a hosting proxy: the header in which that proxy writes each visitor's address (Render: `CF-Connecting-IP`). Never set it when the app is reached directly. |
+| `PORT` | `8000` | Port used by the container image |
 
 ## What is inside
 

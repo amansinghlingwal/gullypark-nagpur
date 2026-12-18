@@ -196,6 +196,12 @@ class AdjustRequest(BaseModel):
     ]
 
 
+class RecountRequest(BaseModel):
+    """Empty bays counted on a walk past. Leave out a vehicle you did not count."""
+    car_empty: Optional[int] = Field(default=None, ge=0, le=2000)
+    bike_empty: Optional[int] = Field(default=None, ge=0, le=2000)
+
+
 class SurveyRequest(BaseModel):
     bucket: Literal["lt5", "5to10", "10to20", "gt20"]
 
@@ -356,6 +362,11 @@ def api_adjust(lane_id: int, body: AdjustRequest, _role: str = StaffOnly) -> dic
     return {"lane": db.adjust_lane(lane_id, body.action)}
 
 
+@app.post("/api/lanes/{lane_id}/recount")
+def api_recount(lane_id: int, body: RecountRequest, _role: str = StaffOnly) -> dict:
+    return {"lane": db.recount_lane(lane_id, body.car_empty, body.bike_empty)}
+
+
 @app.get("/api/lanes/{lane_id}/attendant")
 def api_attendant_feed(lane_id: int, _role: str = StaffOnly) -> dict:
     # Staff only: the feed carries the reservation token of every active
@@ -431,6 +442,20 @@ def api_reset_demo(_role: str = AdminOnly) -> dict:
     return {"ok": True, "stats": db.stats()}
 
 
+@app.get("/api/whoami")
+def api_whoami(request: Request, _role: str = AdminOnly) -> dict:
+    """NMC admin only. After deploying behind a proxy, open this to check the
+    server sees YOUR address and not the proxy's (see README, "Deploy")."""
+    client = request.scope.get("client")
+    return {
+        "address": security.client_address(request.scope),
+        "connection_from": client[0] if client else None,
+        "client_ip_header": security.CLIENT_IP_HEADER or None,
+        "rate_limits": security.RATE_LIMITS_ON,
+    }
+
+
+@app.head("/healthz", include_in_schema=False)
 @app.get("/healthz")
 def healthz() -> dict:
     return {"ok": True}

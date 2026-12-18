@@ -1,0 +1,21 @@
+# Render Blueprint: one free web service built from the Dockerfile.
+# Dashboard -> New -> Blueprint -> pick this repository. Render then asks for
+# the two PINs below (choose your own; 6+ characters each, different).
+services:
+  - type: web
+    name: gullypark-nagpur
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /healthz
+    envVars:
+      # The free plan wipes local files on every restart, so the PINs must be
+      # set here: generated ones would change each time the service wakes up.
+      - key: GULLYPARK_STAFF_PIN
+        sync: false
+      - key: GULLYPARK_ADMIN_PIN
+        sync: false
+      # Render's proxy (Cloudflare) writes each visitor's address in this
+      # header. Without it every visitor would share one rate limit.
+      - key: GULLYPARK_CLIENT_IP_HEADER
+        value: CF-Connecting-IP

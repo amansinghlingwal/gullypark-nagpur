@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -234,12 +235,35 @@ def reset_limits() -> None:
     _auth_failures.clear()
 
 
+# On a hosting service every request arrives from the host's own proxy, so
+# without help all visitors look like one address and would share one rate
+# limit and one PIN lock-out. Set GULLYPARK_CLIENT_IP_HEADER to the header
+# in which THAT proxy writes the visitor's address (on Render:
+# CF-Connecting-IP). Leave it unset when the app is reached directly:
+# anyone can send a header, so it is only believed when you say a trusted
+# proxy sets it. X-Forwarded-For is never read on its own.
+CLIENT_IP_HEADER = os.environ.get("GULLYPARK_CLIENT_IP_HEADER", "").strip().lower()
+
+
+def _header(scope, name: str) -> str:
+    """The last value of a request header (the one the nearest proxy wrote)."""
+    wanted, found = name.encode("latin-1"), ""
+    for key, value in scope.get("headers") or ():
+        if key == wanted:
+            found = value.decode("latin-1")
+    return found
+
+
 def client_address(scope) -> str:
-    # The socket's peer address. X-Forwarded-For is NOT trusted here: anyone
-    # can send that header. Behind a reverse proxy, run uvicorn with
-    # --proxy-headers --forwarded-allow-ips=<proxy> so this is the real client.
     client = scope.get("client")
-    return client[0] if client else "unknown"
+    peer = client[0] if client else "unknown"
+    if CLIENT_IP_HEADER:
+        claimed = _header(scope, CLIENT_IP_HEADER).split(",")[-1].strip()
+        try:
+            return str(ipaddress.ip_address(claimed))
+        except ValueError:      # missing or not an address: do not guess
+            return peer
+    return peer
 
 
 def source_tag(request: Request) -> Optional[str]:
@@ -339,7 +363,12 @@ class SecurityMiddleware:
                     # Keep a copy, but ask before using it (a cheap 304), so a
                     # browser never runs an out-of-date bundled script.
                     headers["Cache-Control"] = "no-cache"
-                if scope.get("scheme") == "https":
+                # Behind a trusted proxy the app itself speaks plain HTTP;
+                # the proxy says whether the visitor used HTTPS.
+                secure = scope.get("scheme") == "https" or (
+                    CLIENT_IP_HEADER
+                    and _header(scope, "x-forwarded-proto").split(",")[-1].strip() == "https")
+                if secure:
                     headers["Strict-Transport-Security"] = "max-age=31536000"
             await send(message)
 

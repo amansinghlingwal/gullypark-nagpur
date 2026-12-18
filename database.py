@@ -907,6 +907,52 @@ def adjust_lane(lane_id: int, action: str) -> dict[str, Any]:
     return get_lane(lane_id)
 
 
+def recount_lane(lane_id: int, car_empty: Optional[int] = None,
+                 bike_empty: Optional[int] = None) -> dict[str, Any]:
+    """A patrol recount: someone walks past and says how many bays are EMPTY.
+
+    This is what lets one warden on a round look after several lanes instead
+    of one attendant standing in each lane all day: the +1 / -1 taps need a
+    person watching every car; a recount needs twenty seconds per visit.
+
+    A bay held for a driver who is still on the way is empty to the eye but
+    already promised, so active holds are taken off what drivers are offered.
+    """
+    counted = {"car": car_empty, "bike": bike_empty}
+    if all(value is None for value in counted.values()):
+        raise Rejected("Give the number of empty bays for cars or bikes.",
+                       "bad_count")
+    now = time.time()
+    with write_tx() as conn:
+        _expire_in_tx(conn, now)
+        lane = _require_lane(conn, lane_id)
+        for vehicle, empty in counted.items():
+            if empty is None:
+                continue
+            capacity = lane[f"{vehicle}_capacity"]
+            if capacity <= 0:
+                raise Rejected("This lane does not take that vehicle type.",
+                               "wrong_vehicle")
+            if not 0 <= empty <= capacity:
+                raise Rejected(
+                    f"This lane has {capacity} {vehicle} bays - the count "
+                    "must be between 0 and that.", "bad_count")
+            promised = conn.execute(
+                "SELECT COUNT(*) FROM holds WHERE lane_id = ? "
+                "AND vehicle_type = ? AND status = 'active'",
+                (lane_id, vehicle),
+            ).fetchone()[0]
+            conn.execute(
+                f"UPDATE lanes SET {vehicle}_free = ? WHERE id = ?",
+                (max(0, empty - promised), lane_id),
+            )
+            _log(conn, lane_id, "attendant_recount", vehicle, now,
+                 detail=f"{lane['name']} - {empty} empty {vehicle} bays")
+        conn.execute("UPDATE lanes SET last_verified_at = ? WHERE id = ?",
+                     (now, lane_id))
+    return get_lane(lane_id)
+
+
 def report_lane(lane_id: int, reason: str = "full") -> dict[str, Any]:
     """A driver says the lane is actually full / blocked. Flags it for the
     attendant and lowers its confidence until someone verifies."""
@@ -1191,7 +1237,8 @@ VIDARBHA_DISTRICTS = [
 
 # Event kinds that show a person is actually looking after a lane.
 ATTENDED_KINDS = (
-    "attendant_entered", "attendant_left", "verified", "lane_blocked",
+    "attendant_entered", "attendant_left", "attendant_recount", "verified",
+    "lane_blocked",
     "lane_cleared", "reports_cleared", "resident_resolved", "kerb_count",
     "kerb_baseline",
 )

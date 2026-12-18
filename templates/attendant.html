@@ -96,6 +96,35 @@
   </div>
   <p id="verified" class="gp-muted mt-2 text-center text-sm font-semibold"></p>
 
+  <!-- Patrol recount: one warden on a round, no one standing here all day -->
+  <section class="gp-glass strong mt-4 p-3.5" aria-label="Patrol recount">
+    <h2 class="text-lg font-black leading-tight" data-i18n="recount_title">Just walked past? Count the empty bays</h2>
+    <p class="gp-muted mt-1 text-sm font-semibold" data-i18n="recount_help">For a warden covering several lanes. Count what is empty, save, move on.</p>
+    <div id="recount-car" class="mt-3">
+      <p class="gp-label" data-i18n="recount_car">Empty car bays</p>
+      <div class="mt-1.5 grid grid-cols-5 items-center gap-2">
+        <button type="button" data-action="recount-step" data-vehicle="car" data-step="-5" class="gp-btn step">-5</button>
+        <button type="button" data-action="recount-step" data-vehicle="car" data-step="-1" class="gp-btn step">-1</button>
+        <p id="recount-car-value" class="gp-num text-center text-5xl font-black">0</p>
+        <button type="button" data-action="recount-step" data-vehicle="car" data-step="1" class="gp-btn step">+1</button>
+        <button type="button" data-action="recount-step" data-vehicle="car" data-step="5" class="gp-btn step">+5</button>
+      </div>
+    </div>
+    <div id="recount-bike" class="mt-3">
+      <p class="gp-label" data-i18n="recount_bike">Empty bike bays</p>
+      <div class="mt-1.5 grid grid-cols-5 items-center gap-2">
+        <button type="button" data-action="recount-step" data-vehicle="bike" data-step="-5" class="gp-btn step">-5</button>
+        <button type="button" data-action="recount-step" data-vehicle="bike" data-step="-1" class="gp-btn step">-1</button>
+        <p id="recount-bike-value" class="gp-num text-center text-5xl font-black">0</p>
+        <button type="button" data-action="recount-step" data-vehicle="bike" data-step="1" class="gp-btn step">+1</button>
+        <button type="button" data-action="recount-step" data-vehicle="bike" data-step="5" class="gp-btn step">+5</button>
+      </div>
+    </div>
+    <button type="button" data-action="recount-save" data-i18n="recount_save"
+            class="gp-btn gold-line mt-3 min-h-[4rem] w-full px-3 text-xl">Save Recount</button>
+    <p id="recount-note" class="gp-muted mt-2 text-center text-sm font-semibold"></p>
+  </section>
+
   <!-- Incoming driver holds -->
   <section class="gp-glass strong mt-5 p-3.5" aria-label="Incoming drivers">
     <h2 class="gp-label" style="color: var(--gold)" data-i18n="holds_title">Drivers on the way (10-minute holds)</h2>
@@ -145,6 +174,12 @@
       kerb_none: 'No main-road count saved yet. Your first count becomes the "before" number.',
       kerb_first: 'Before: {b} vehicles (counted {when}). Count again later to see the change.',
       kerb_both: 'Before: {b} · Last count: {n} ({when})',
+      recount_title: 'Just walked past? Count the empty bays',
+      recount_help: 'For a warden covering several lanes. Count what is empty, save, move on.',
+      recount_car: 'Empty car bays', recount_bike: 'Empty bike bays',
+      recount_save: 'Save Recount',
+      recount_held: 'Bays held for drivers on the way: {n}. Drivers are offered that many fewer.',
+      t_recount: 'Recount saved. Drivers see this lane as checked just now.',
       t_kerb: 'Main-road count saved.',
       t_cleared: 'Alert cleared. Drivers see this lane as checked.',
       t_arrived: 'Marked as parked.',
@@ -172,6 +207,12 @@
       kerb_none: 'मुख्य सड़क की गिनती अभी तक सेव नहीं हुई। आपकी पहली गिनती "पहले" का आँकड़ा बनेगी।',
       kerb_first: 'पहले: {b} गाड़ियाँ ({when} गिनी गईं)। बदलाव देखने के लिए बाद में फिर गिनें।',
       kerb_both: 'पहले: {b} · पिछली गिनती: {n} ({when})',
+      recount_title: 'अभी गली से गुज़रे? खाली जगहें गिनें',
+      recount_help: 'कई गलियाँ देखने वाले वार्डन के लिए। जो खाली है गिनें, सेव करें, आगे बढ़ें।',
+      recount_car: 'खाली कार जगहें', recount_bike: 'खाली दोपहिया जगहें',
+      recount_save: 'गिनती सेव करें',
+      recount_held: 'खाली जगहों में से {n} आने वाले चालकों के लिए रोकी हैं, इसलिए चालकों को कम दिखेंगी।',
+      t_recount: 'गिनती सेव हो गई। चालकों को गली अभी जाँची हुई दिखेगी।',
       t_kerb: 'मुख्य सड़क की गिनती सेव हो गई।',
       t_cleared: 'सूचना हटा दी गई। चालकों को गली जाँची हुई दिखेगी।',
       t_arrived: 'गाड़ी लगी हुई दर्ज की गई।',
@@ -199,6 +240,12 @@
       kerb_none: 'मुख्य रस्त्याचा आकडा अजून सेव्ह केलेला नाही. तुमचा पहिला आकडा "आधीचा" आकडा ठरेल.',
       kerb_first: 'आधी: {b} गाड्या ({when} मोजल्या). बदल पाहण्यासाठी नंतर पुन्हा मोजा.',
       kerb_both: 'आधी: {b} · मागील आकडा: {n} ({when})',
+      recount_title: 'आत्ताच गल्लीतून गेलात? रिकाम्या जागा मोजा',
+      recount_help: 'अनेक गल्ल्या पाहणाऱ्या वॉर्डनसाठी. जे रिकामे आहे ते मोजा, सेव्ह करा, पुढे जा.',
+      recount_car: 'रिकाम्या कार जागा', recount_bike: 'रिकाम्या दुचाकी जागा',
+      recount_save: 'मोजणी सेव्ह करा',
+      recount_held: 'रिकाम्या जागांपैकी {n} येणाऱ्या चालकांसाठी राखल्या आहेत, म्हणून चालकांना कमी दिसतील.',
+      t_recount: 'मोजणी सेव्ह झाली. चालकांना गल्ली आत्ताच तपासलेली दिसेल.',
       t_kerb: 'मुख्य रस्त्याचा आकडा सेव्ह झाला.',
       t_cleared: 'सूचना काढली. चालकांना गल्ली तपासलेली दिसेल.',
       t_arrived: 'गाडी लावल्याची नोंद झाली.',
@@ -215,6 +262,8 @@
   let requestSeq = 0;     // ignore out-of-order responses when tapping fast
   let kerbValue = 0;      // main-road count being entered
   let kerbTouched = false;
+  const recount = { car: 0, bike: 0 };            // empty bays being entered
+  const recountTouched = { car: false, bike: false };
 
   function laneId() { return Number(select.value); }
 
@@ -297,6 +346,21 @@
         + GP.esc(t('no_holds')) + '</p>';
     }
 
+    // ---- patrol recount ---------------------------------------------------
+    // What a person sees as empty = bays on offer + bays held for drivers
+    // who have not arrived yet.
+    let heldTotal = 0;
+    ['car', 'bike'].forEach(function (v) {
+      const cap = lane[v + '_capacity'];
+      const held = feed.holds.filter(function (h) { return h.vehicle_type === v; }).length;
+      if (cap > 0) heldTotal += held;
+      show('recount-' + v, cap > 0);
+      if (!recountTouched[v]) recount[v] = Math.min(cap, lane[v + '_free'] + held);
+      recount[v] = Math.min(cap, Math.max(0, recount[v]));
+      setText('recount-' + v + '-value', recount[v]);
+    });
+    setText('recount-note', heldTotal ? t('recount_held', { n: heldTotal }) : '');
+
     // ---- main-road kerb count ---------------------------------------------
     const kerb = feed.kerb;
     setText('kerb-title', t('kerb_title', { road: lane.main_road }));
@@ -364,6 +428,20 @@
       kerbValue = Math.min(500, Math.max(0, kerbValue + Number(el.dataset.step)));
       setText('kerb-value', kerbValue);
       GP.buzz();
+    } else if (action === 'recount-step') {
+      if (!feed) return;
+      const v = el.dataset.vehicle === 'bike' ? 'bike' : 'car';
+      recountTouched[v] = true;
+      recount[v] = Math.min(feed.lane[v + '_capacity'], Math.max(0, recount[v] + Number(el.dataset.step)));
+      setText('recount-' + v + '-value', recount[v]);
+      GP.buzz();
+    } else if (action === 'recount-save') {
+      if (!feed) return;
+      const body = {};
+      if (feed.lane.car_capacity > 0) body.car_empty = recount.car;
+      if (feed.lane.bike_capacity > 0) body.bike_empty = recount.bike;
+      const saved = await act(base + '/recount', body, 't_recount');
+      if (saved) { recountTouched.car = recountTouched.bike = false; render(); }
     } else if (action === 'kerb-save') {
       if (!feed) return;
       const saved = await act('/api/kerb-counts',
@@ -384,6 +462,7 @@
     try { localStorage.setItem('gp_attendant_lane', String(laneId())); } catch (e) { /* ignore */ }
     feed = null;
     kerbTouched = false;
+    recountTouched.car = recountTouched.bike = false;
     load();
   });
   window.addEventListener('gp:lang', render);

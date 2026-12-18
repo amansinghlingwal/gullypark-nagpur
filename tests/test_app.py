@@ -2440,3 +2440,137 @@ def test_bundled_files_are_revalidated_so_updates_reach_the_browser(anon):
     assert again.status_code == 304 and again.content == b""
     assert again.headers["cache-control"] == "no-cache"
     assert anon.get("/static/vendor/three/three.module.min.js").headers["cache-control"] == "no-cache"
+
+
+# --------------------------------------------------------------------------
+# Hosting: behind a proxy each visitor must still be a separate address
+# --------------------------------------------------------------------------
+def test_without_the_setting_forwarded_headers_are_ignored(anon):
+    spoof = {"CF-Connecting-IP": "9.9.9.9", "X-Forwarded-For": "9.9.9.9", KEY: "wrong-pin"}
+    for _ in range(security.AUTH_FAILURES[0]):
+        assert anon.post("/api/reset-demo", headers=spoof).status_code == 401
+    # Changing the header does not buy more guesses: the lock-out follows the
+    # real connection.
+    spoof["CF-Connecting-IP"] = spoof["X-Forwarded-For"] = "8.8.8.8"
+    assert anon.post("/api/reset-demo", headers=spoof).json()["code"] == "key_locked"
+
+
+def test_behind_a_trusted_proxy_each_visitor_is_a_separate_address(monkeypatch, anon, client):
+    monkeypatch.setattr(security, "CLIENT_IP_HEADER", "cf-connecting-ip")
+    judge_a = {"CF-Connecting-IP": "203.0.113.7", KEY: "wrong-pin"}
+    for _ in range(security.AUTH_FAILURES[0]):
+        assert anon.post("/api/reset-demo", headers=judge_a).status_code == 401
+    assert anon.post("/api/reset-demo", headers=judge_a).json()["code"] == "key_locked"
+    # Another judge, same proxy connection, is not locked out by the first.
+    judge_b = {"CF-Connecting-IP": "203.0.113.8", KEY: security.access_key("admin")}
+    assert anon.post("/api/reset-demo", headers=judge_b).status_code == 200
+    # X-Forwarded-For (which a caller can forge) is still not what is read.
+    forged = {"CF-Connecting-IP": "203.0.113.7", "X-Forwarded-For": "1.2.3.4", KEY: "wrong-pin"}
+    assert anon.post("/api/reset-demo", headers=forged).json()["code"] == "key_locked"
+
+    seen = client.get("/api/whoami", headers={"CF-Connecting-IP": "2001:db8::1"}).json()
+    assert seen == {"address": "2001:db8::1", "connection_from": "testclient",
+                    "client_ip_header": "cf-connecting-ip", "rate_limits": False}
+    # A missing or nonsense value falls back to the connection, never to a guess.
+    for bad in ({}, {"CF-Connecting-IP": "not-an-address"}, {"CF-Connecting-IP": ""}):
+        assert client.get("/api/whoami", headers=bad).json()["address"] == "testclient"
+
+
+def test_whoami_is_for_the_nmc_admin_only(anon, staff):
+    assert anon.get("/api/whoami").status_code == 401
+    assert staff.get("/api/whoami").status_code == 403
+
+
+def test_hsts_is_sent_when_the_trusted_proxy_reports_https(monkeypatch, anon):
+    assert "strict-transport-security" not in anon.get(
+        "/healthz", headers={"X-Forwarded-Proto": "https"}).headers
+    monkeypatch.setattr(security, "CLIENT_IP_HEADER", "cf-connecting-ip")
+    assert "max-age=" in anon.get(
+        "/healthz", headers={"X-Forwarded-Proto": "https"}).headers["strict-transport-security"]
+    assert "strict-transport-security" not in anon.get(
+        "/healthz", headers={"X-Forwarded-Proto": "http"}).headers
+
+
+def test_health_check_answers_get_and_head(anon):
+    assert anon.get("/healthz").json() == {"ok": True}
+    assert anon.head("/healthz").status_code == 200
+
+
+# --------------------------------------------------------------------------
+# Patrol recount: one warden on a round instead of a person in every lane
+# --------------------------------------------------------------------------
+def recount(client, lane_id, **body):
+    return client.post(f"/api/lanes/{lane_id}/recount", json=body)
+
+
+def test_a_patrol_recount_sets_the_free_count_and_marks_the_lane_checked(client):
+    before = lane(client, 1)
+    cap = before["car_capacity"]
+    target = cap - 3
+    response = recount(client, 1, car_empty=target)
+    assert response.status_code == 200
+    after = response.json()["lane"]
+    assert after["car_free"] == target
+    assert after["bike_free"] == before["bike_free"]          # not counted, not touched
+    assert after["verified_seconds_ago"] <= 2 and after["confidence"] == "verified"
+    assert_bounds([after])
+
+
+def test_a_recount_can_set_cars_and_bikes_together(client):
+    both = next(l for l in client.get("/api/lanes").json()["lanes"]
+                if l["car_capacity"] > 0 and l["bike_capacity"] > 0)
+    after = recount(client, both["id"], car_empty=0,
+                    bike_empty=both["bike_capacity"]).json()["lane"]
+    assert (after["car_free"], after["bike_free"]) == (0, both["bike_capacity"])
+    assert after["car_status"] == "red"        # full: nothing on offer
+
+
+def test_a_recount_does_not_offer_bays_already_held_for_drivers(client):
+    first, second = hold(client, 1), hold(client, 1)
+    assert first.status_code == second.status_code == 201
+    # The warden sees 5 empty bays; two of them are promised to drivers on the way.
+    after = recount(client, 1, car_empty=5).json()["lane"]
+    assert after["car_free"] == 3
+    # Fewer empty bays than promises: nothing is on offer, and never negative.
+    assert recount(client, 1, car_empty=1).json()["lane"]["car_free"] == 0
+    # The holds themselves survive a recount.
+    feed = client.get("/api/lanes/1/attendant").json()
+    assert len(feed["holds"]) == 2
+
+
+def test_a_recount_is_refused_when_it_cannot_be_right(client):
+    before = lane(client, 1)
+    cap = before["car_capacity"]
+    too_many = recount(client, 1, car_empty=cap + 1)
+    assert too_many.status_code == 400 and too_many.json()["code"] == "bad_count"
+    assert recount(client, 1).json()["code"] == "bad_count"               # nothing counted
+    assert recount(client, 1, car_empty=-1).status_code == 422
+    assert recount(client, 1, car_empty=1.5).status_code == 422
+    assert recount(client, 999, car_empty=1).status_code == 404
+    bikes_only = next((l for l in client.get("/api/lanes").json()["lanes"]
+                       if l["car_capacity"] == 0), None)
+    if bikes_only is not None:
+        assert recount(client, bikes_only["id"], car_empty=0).json()["code"] == "wrong_vehicle"
+    assert lane(client, 1)["car_free"] == before["car_free"]     # refusals change nothing
+
+
+def test_a_recount_needs_the_attendant_pin(anon, staff):
+    assert anon.post("/api/lanes/1/recount", json={"car_empty": 2}).status_code == 401
+    assert staff.post("/api/lanes/1/recount", json={"car_empty": 2}).status_code == 200
+
+
+def test_a_recount_counts_as_the_lane_being_looked_after(client):
+    recount(client, 2, car_empty=1)
+    stats = client.get("/api/stats").json()
+    assert "attendant_recount" in [e["kind"] for e in stats["events"]]
+
+
+def test_attendant_page_has_the_recount_card_in_three_languages(client):
+    html = client.get("/attendant").text
+    for needle in ('data-action="recount-save"', 'id="recount-car-value"',
+                   'id="recount-bike-value"', "'/recount'",
+                   "recount_title: 'Just walked past? Count the empty bays'",
+                   "recount_save: 'गिनती सेव करें'", "recount_save: 'मोजणी सेव्ह करा'",
+                   "err_bad_count"):
+        assert needle in html, needle
+    assert html.count('data-action="recount-step"') == 8
