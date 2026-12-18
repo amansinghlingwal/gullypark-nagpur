@@ -1,0 +1,399 @@
+{% extends "base.html" %}
+{% block title %}Lane Attendant Remote - GullyPark Nagpur{% endblock %}
+{% block head %}
+<style>
+  /* Lane state strip */
+  .state { border-radius: 0.9rem; border: 1px solid var(--line-strong); padding: 0.8rem 1rem; text-align: center; font-size: 1.1rem; font-weight: 900; letter-spacing: 0.02em; }
+  .state.open { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.55); color: #6EE7B7; box-shadow: 0 0 26px rgba(16, 185, 129, 0.2); }
+  .state.blocked { background: #BE123C; border-color: #FB7185; color: #fff; box-shadow: 0 0 30px rgba(244, 63, 94, 0.4); }
+
+  /* Alerts: a glass card with a glowing strip down its left edge */
+  .alert { position: relative; overflow: hidden; padding: 0.9rem 0.9rem 0.9rem 1.15rem; --tone: var(--gold); --glow: rgba(250, 204, 21, 0.35); }
+  .alert::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--tone); box-shadow: 0 0 22px 3px var(--glow); }
+  .alert.sev-high { --tone: var(--crimson); --glow: rgba(244, 63, 94, 0.55); border-color: rgba(244, 63, 94, 0.4); }
+  .alert.sev-mid { --tone: var(--amber); --glow: rgba(245, 158, 11, 0.5); border-color: rgba(245, 158, 11, 0.35); }
+  .alert.sev-driver { border-color: rgba(250, 204, 21, 0.4); }
+  .alert .ic { flex: none; width: 2.4rem; height: 2.4rem; display: grid; place-items: center; border-radius: 0.7rem; color: var(--tone); background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); }
+  .alert .ic svg { width: 1.35rem; height: 1.35rem; }
+
+  /* The four count buttons: raised keys that sink when pressed */
+  .tap {
+    min-height: 6.5rem; border-radius: 1.1rem; padding: 0.5rem; font-size: 1.5rem; font-weight: 900; line-height: 1.15;
+    border: 1px solid rgba(255, 255, 255, 0.22); cursor: pointer;
+    transition: transform 0.09s var(--ease), box-shadow 0.09s var(--ease), filter 0.15s;
+  }
+  .tap.in { background: linear-gradient(180deg, #E11D48, #9F1239); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 5px 0 #6B0F2A, 0 16px 30px rgba(244, 63, 94, 0.26); }
+  .tap.out { background: linear-gradient(180deg, #34D399, #059669); color: #03130C; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 5px 0 #03573F, 0 16px 30px rgba(16, 185, 129, 0.26); }
+  .tap:hover { filter: brightness(1.1); }
+  .tap:active { transform: translateY(4px); filter: brightness(0.94); }
+  .tap.in:active { box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.4), 0 1px 0 #6B0F2A; }
+  .tap.out:active { box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.3), 0 1px 0 #03573F; }
+  .tap .sub { margin-top: 0.3rem; display: block; font-size: 0.85rem; font-weight: 700; line-height: 1.2; opacity: 0.88; }
+  .big-count { font-size: 3.75rem; font-weight: 900; line-height: 1; color: var(--gold); text-shadow: 0 0 30px rgba(250, 204, 21, 0.3); }
+  .step { min-height: 4rem; font-size: 1.5rem; }
+  @media (prefers-reduced-motion: reduce) { .tap { transition: none; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-xl px-3 pb-16 pt-4">
+  <label for="lane-select" class="gp-label block" style="color: var(--gold)" data-i18n="your_lane">Your lane</label>
+  <select id="lane-select" class="gp-input mt-1.5 w-full px-3 py-4 text-lg font-extrabold" style="border-color: rgba(250, 204, 21, 0.6)">
+    {% for lane in lanes %}
+    <option value="{{ lane.id }}">{{ lane.name }}</option>
+    {% endfor %}
+  </select>
+
+  <!-- Shown until this phone has the attendant PIN -->
+  <div id="locked" class="gp-glass strong mt-3 p-4 text-center" hidden>
+    <p class="text-base font-bold" data-i18n="key_help">Staff actions are locked. Enter the PIN you were given.</p>
+    <button type="button" data-action="unlock" class="gp-btn gold mt-3 min-h-[3.5rem] w-full px-4 text-lg" data-i18n="key_ok">Unlock</button>
+  </div>
+
+  <!-- Lane state strip -->
+  <div id="state" class="state mt-3"></div>
+
+  <!-- Driver "reported full" alerts + resident alerts -->
+  <div id="alerts" class="mt-3 space-y-3"></div>
+
+  <!-- Cars -->
+  <section id="car-panel" class="gp-glass strong mt-3 p-3.5" aria-label="Cars">
+    <div class="flex items-end justify-between">
+      <h2 class="text-xl font-black uppercase tracking-wide" data-i18n="cars">Cars</h2>
+      <p class="text-right"><span id="car-free" class="big-count gp-num">0</span>
+        <span class="text-2xl font-bold">/ <span id="car-cap">0</span></span>
+        <span class="gp-muted block text-sm font-bold" data-i18n="free_total">free / total</span></p>
+    </div>
+    <div class="mt-3 grid grid-cols-2 gap-3">
+      <button type="button" data-action="car_entered" class="tap in"><span class="block" data-i18n="car_entered">+1 Car Entered</span><span class="sub" data-i18n="sub_fewer">(1 fewer free bay)</span></button>
+      <button type="button" data-action="car_left" class="tap out"><span class="block" data-i18n="car_left">-1 Car Left</span><span class="sub" data-i18n="sub_more">(1 more free bay)</span></button>
+    </div>
+  </section>
+  <p id="car-none" data-i18n="car_none" class="gp-muted mt-3 hidden rounded-2xl border border-dashed p-4 text-center text-lg font-bold" style="border-color: var(--line-strong)">
+    No car parking in this lane (two-wheelers only).</p>
+
+  <!-- Bikes -->
+  <section id="bike-panel" class="gp-glass strong mt-3 p-3.5" aria-label="Bikes">
+    <div class="flex items-end justify-between">
+      <h2 class="text-xl font-black uppercase tracking-wide" data-i18n="bikes">Bikes</h2>
+      <p class="text-right"><span id="bike-free" class="big-count gp-num">0</span>
+        <span class="text-2xl font-bold">/ <span id="bike-cap">0</span></span>
+        <span class="gp-muted block text-sm font-bold" data-i18n="free_total">free / total</span></p>
+    </div>
+    <div class="mt-3 grid grid-cols-2 gap-3">
+      <button type="button" data-action="bike_entered" class="tap in"><span class="block" data-i18n="bike_entered">+1 Bike Entered</span><span class="sub" data-i18n="sub_fewer">(1 fewer free bay)</span></button>
+      <button type="button" data-action="bike_left" class="tap out"><span class="block" data-i18n="bike_left">-1 Bike Left</span><span class="sub" data-i18n="sub_more">(1 more free bay)</span></button>
+    </div>
+  </section>
+  <p id="bike-none" data-i18n="bike_none" class="gp-muted mt-3 hidden rounded-2xl border border-dashed p-4 text-center text-lg font-bold" style="border-color: var(--line-strong)">
+    No two-wheeler parking in this lane.</p>
+
+  <div class="mt-3 grid gap-3">
+    <button type="button" data-action="toggle_blocked" id="btn-block"
+            class="gp-btn gold min-h-[5rem] px-3 text-2xl">Toggle Blocked / Clear</button>
+    <button type="button" data-action="verify"
+            class="gp-btn min-h-[4rem] px-3 text-xl"><span style="color: var(--emerald)" aria-hidden="true">&#10003;</span> <span data-i18n="verify">Counts Are Correct</span></button>
+  </div>
+  <p id="verified" class="gp-muted mt-2 text-center text-sm font-semibold"></p>
+
+  <!-- Incoming driver holds -->
+  <section class="gp-glass strong mt-5 p-3.5" aria-label="Incoming drivers">
+    <h2 class="gp-label" style="color: var(--gold)" data-i18n="holds_title">Drivers on the way (10-minute holds)</h2>
+    <div id="holds" class="mt-2.5 space-y-2"></div>
+  </section>
+
+  <!-- Main-road kerb count: the "is it working?" measurement -->
+  <section class="gp-glass strong mt-4 p-3.5" aria-label="Main road count">
+    <h2 id="kerb-title" class="text-lg font-black leading-tight"></h2>
+    <div class="mt-3 grid grid-cols-5 items-center gap-2">
+      <button type="button" data-action="kerb-step" data-step="-5" class="gp-btn step">-5</button>
+      <button type="button" data-action="kerb-step" data-step="-1" class="gp-btn step">-1</button>
+      <p id="kerb-value" class="gp-num text-center text-5xl font-black">0</p>
+      <button type="button" data-action="kerb-step" data-step="1" class="gp-btn step">+1</button>
+      <button type="button" data-action="kerb-step" data-step="5" class="gp-btn step">+5</button>
+    </div>
+    <button type="button" data-action="kerb-save" data-i18n="kerb_save"
+            class="gp-btn gold-line mt-3 min-h-[4rem] w-full px-3 text-xl">Save Main-Road Count</button>
+    <p id="kerb-last" class="gp-muted mt-2 text-center text-sm font-semibold"></p>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  GP.addStrings({
+    en: {
+      cars: 'Cars', bikes: 'Bikes', free_total: 'free / total',
+      car_entered: '+1 Car Entered', car_left: '-1 Car Left',
+      bike_entered: '+1 Bike Entered', bike_left: '-1 Bike Left',
+      sub_fewer: '(1 fewer free bay)', sub_more: '(1 more free bay)',
+      car_none: 'No car parking in this lane (two-wheelers only).',
+      bike_none: 'No two-wheeler parking in this lane.',
+      toggle: 'Toggle Blocked / Clear', now_blocked: '(now: BLOCKED)', now_clear: '(now: clear)',
+      verify: 'Counts Are Correct', last_checked: 'Last checked {when}',
+      lane_open: 'LANE OPEN', lane_blocked: 'LANE BLOCKED - drivers are being sent elsewhere',
+      holds_title: 'Drivers on the way (10-minute holds)',
+      car_coming: 'Car coming', bike_coming: 'Bike coming', kept_for: 'Slot kept for', arrived: 'Arrived',
+      no_holds: 'No drivers on the way right now.',
+      alert_driver: 'Driver alert', said_full: '{n} said FULL', said_blocked: '{n} said BLOCKED',
+      alert_help: 'Latest {when}. Look at the lane, fix the count, then clear.',
+      alert_clear: 'I Checked - Clear Alert',
+      alert_resident: 'Resident alert', res_times: 'reported {n} times', res_sorted: 'Sorted - Clear',
+      kerb_title: 'Vehicles parked on {road} kerb right now',
+      kerb_save: 'Save Main-Road Count',
+      kerb_none: 'No main-road count saved yet. Your first count becomes the "before" number.',
+      kerb_first: 'Before: {b} vehicles (counted {when}). Count again later to see the change.',
+      kerb_both: 'Before: {b} · Last count: {n} ({when})',
+      t_kerb: 'Main-road count saved.',
+      t_cleared: 'Alert cleared. Drivers see this lane as checked.',
+      t_arrived: 'Marked as parked.',
+      t_sorted: 'Resident issue marked sorted.'
+    },
+    hi: {
+      cars: 'कार', bikes: 'दोपहिया', free_total: 'खाली / कुल',
+      car_entered: '+1 कार आई', car_left: '-1 कार गई',
+      bike_entered: '+1 दोपहिया आई', bike_left: '-1 दोपहिया गई',
+      sub_fewer: '(1 खाली जगह कम)', sub_more: '(1 खाली जगह ज़्यादा)',
+      car_none: 'इस गली में कार पार्किंग नहीं (सिर्फ़ दोपहिया)।',
+      bike_none: 'इस गली में दोपहिया पार्किंग नहीं।',
+      toggle: 'गली बंद / खुली करें', now_blocked: '(अभी: बंद)', now_clear: '(अभी: खुली)',
+      verify: 'गिनती सही है', last_checked: 'आख़िरी जाँच {when}',
+      lane_open: 'गली खुली है', lane_blocked: 'गली बंद - चालकों को दूसरी जगह भेजा जा रहा है',
+      holds_title: 'आने वाले चालक (10 मिनट की बुकिंग)',
+      car_coming: 'कार आ रही है', bike_coming: 'दोपहिया आ रही है', kept_for: 'जगह रोकी है:', arrived: 'आ गई',
+      no_holds: 'अभी कोई चालक नहीं आ रहा।',
+      alert_driver: 'चालक की सूचना', said_full: '{n} ने कहा: भरी है', said_blocked: '{n} ने कहा: बंद है',
+      alert_help: 'ताज़ा सूचना {when}। गली देखें, गिनती ठीक करें, फिर हटाएँ।',
+      alert_clear: 'मैंने देख लिया - सूचना हटाएँ',
+      alert_resident: 'निवासी की शिकायत', res_times: '{n} बार बताया गया', res_sorted: 'ठीक कर दिया - हटाएँ',
+      kerb_title: '{road} के किनारे अभी खड़ी गाड़ियाँ',
+      kerb_save: 'मुख्य सड़क की गिनती सेव करें',
+      kerb_none: 'मुख्य सड़क की गिनती अभी तक सेव नहीं हुई। आपकी पहली गिनती "पहले" का आँकड़ा बनेगी।',
+      kerb_first: 'पहले: {b} गाड़ियाँ ({when} गिनी गईं)। बदलाव देखने के लिए बाद में फिर गिनें।',
+      kerb_both: 'पहले: {b} · पिछली गिनती: {n} ({when})',
+      t_kerb: 'मुख्य सड़क की गिनती सेव हो गई।',
+      t_cleared: 'सूचना हटा दी गई। चालकों को गली जाँची हुई दिखेगी।',
+      t_arrived: 'गाड़ी लगी हुई दर्ज की गई।',
+      t_sorted: 'निवासी की शिकायत हल दर्ज की गई।'
+    },
+    mr: {
+      cars: 'कार', bikes: 'दुचाकी', free_total: 'रिकाम्या / एकूण',
+      car_entered: '+1 कार आली', car_left: '-1 कार गेली',
+      bike_entered: '+1 दुचाकी आली', bike_left: '-1 दुचाकी गेली',
+      sub_fewer: '(1 रिकामी जागा कमी)', sub_more: '(1 रिकामी जागा जास्त)',
+      car_none: 'या गल्लीत कार पार्किंग नाही (फक्त दुचाकी).',
+      bike_none: 'या गल्लीत दुचाकी पार्किंग नाही.',
+      toggle: 'गल्ली बंद / खुली करा', now_blocked: '(आत्ता: बंद)', now_clear: '(आत्ता: खुली)',
+      verify: 'आकडे बरोबर आहेत', last_checked: 'शेवटची तपासणी {when}',
+      lane_open: 'गल्ली खुली आहे', lane_blocked: 'गल्ली बंद - चालकांना दुसरीकडे पाठवले जात आहे',
+      holds_title: 'येणारे चालक (10 मिनिटांचे बुकिंग)',
+      car_coming: 'कार येत आहे', bike_coming: 'दुचाकी येत आहे', kept_for: 'जागा राखली आहे:', arrived: 'आली',
+      no_holds: 'आत्ता कोणी चालक येत नाही.',
+      alert_driver: 'चालकाची सूचना', said_full: '{n} जणांनी सांगितले: भरली आहे', said_blocked: '{n} जणांनी सांगितले: बंद आहे',
+      alert_help: 'ताजी सूचना {when}. गल्ली पहा, आकडा दुरुस्त करा, मग काढा.',
+      alert_clear: 'मी पाहिले - सूचना काढा',
+      alert_resident: 'रहिवाशाची तक्रार', res_times: '{n} वेळा कळवले', res_sorted: 'सोडवले - काढा',
+      kerb_title: '{road} च्या कडेला आत्ता उभ्या गाड्या',
+      kerb_save: 'मुख्य रस्त्याचा आकडा सेव्ह करा',
+      kerb_none: 'मुख्य रस्त्याचा आकडा अजून सेव्ह केलेला नाही. तुमचा पहिला आकडा "आधीचा" आकडा ठरेल.',
+      kerb_first: 'आधी: {b} गाड्या ({when} मोजल्या). बदल पाहण्यासाठी नंतर पुन्हा मोजा.',
+      kerb_both: 'आधी: {b} · मागील आकडा: {n} ({when})',
+      t_kerb: 'मुख्य रस्त्याचा आकडा सेव्ह झाला.',
+      t_cleared: 'सूचना काढली. चालकांना गल्ली तपासलेली दिसेल.',
+      t_arrived: 'गाडी लावल्याची नोंद झाली.',
+      t_sorted: 'रहिवाशाची तक्रार सोडवल्याची नोंद झाली.'
+    }
+  });
+  const t = GP.t;
+  const ICON_WARN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 2.5 20h19L12 3.5z"/><path d="M12 10v4.5"/><path d="M12 17.3v.2"/></svg>';
+  const ICON_HOME = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.8V20h13V9.8"/><path d="M10 20v-5.5h4V20"/></svg>';
+
+  const select = document.getElementById('lane-select');
+  let feed = null;        // last attendant feed from the server
+  let fetchedAt = 0;      // when it arrived (ms), to keep countdowns ticking
+  let requestSeq = 0;     // ignore out-of-order responses when tapping fast
+  let kerbValue = 0;      // main-road count being entered
+  let kerbTouched = false;
+
+  function laneId() { return Number(select.value); }
+
+  try {
+    const saved = localStorage.getItem('gp_attendant_lane');
+    if (saved && select.querySelector('option[value="' + Number(saved) + '"]')) select.value = String(Number(saved));
+  } catch (e) { /* ignore */ }
+
+  function setText(id, value) { document.getElementById(id).textContent = value; }
+  function show(id, visible) { document.getElementById(id).classList.toggle('hidden', !visible); }
+
+  function render() {
+    if (!feed) return;
+    const lane = feed.lane;
+    const elapsed = Math.floor((Date.now() - fetchedAt) / 1000);
+
+    const state = document.getElementById('state');
+    if (lane.is_blocked) {
+      state.className = 'state blocked mt-3';
+      state.textContent = t('lane_blocked');
+    } else {
+      state.className = 'state open mt-3';
+      state.textContent = t('lane_open');
+    }
+    setText('btn-block', t('toggle') + '  ' + t(lane.is_blocked ? 'now_blocked' : 'now_clear'));
+
+    ['car', 'bike'].forEach(function (v) {
+      const cap = lane[v + '_capacity'];
+      show(v + '-panel', cap > 0);
+      show(v + '-none', cap <= 0);
+      setText(v + '-free', lane[v + '_free']);
+      setText(v + '-cap', cap);
+    });
+    setText('verified', t('last_checked', { when: GP.ago(lane.verified_seconds_ago + elapsed) }));
+
+    // ---- alerts: driver reports, then resident problems -------------------
+    let html = '';
+    if (feed.reports.length) {
+      const full = feed.reports.filter(function (r) { return r.reason === 'full'; }).length;
+      const blocked = feed.reports.length - full;
+      const parts = [];
+      if (full) parts.push(t('said_full', { n: full }));
+      if (blocked) parts.push(t('said_blocked', { n: blocked }));
+      html += '<div class="alert sev-driver gp-glass strong">'
+        + '<div class="flex items-start gap-3"><span class="ic">' + ICON_WARN + '</span>'
+        + '<div class="min-w-0"><p class="text-lg font-black leading-snug">' + GP.esc(t('alert_driver')) + ': ' + GP.esc(parts.join(', ')) + '</p>'
+        + '<p class="gp-muted text-sm font-semibold">' + GP.esc(t('alert_help', { when: GP.ago(feed.reports[0].seconds_ago + elapsed) })) + '</p></div></div>'
+        + '<button type="button" data-action="clear-reports" class="gp-btn gold mt-3 min-h-[4rem] w-full px-3 text-xl">'
+        + GP.esc(t('alert_clear')) + '</button></div>';
+    }
+    (feed.resident_issues || []).forEach(function (issue) {
+      // A blocked gate is the urgent one; the rest are amber.
+      html += '<div class="alert ' + (issue.kind === 'gate_blocked' ? 'sev-high' : 'sev-mid') + ' gp-glass strong">'
+        + '<div class="flex items-start gap-3"><span class="ic">' + ICON_HOME + '</span>'
+        + '<div class="min-w-0"><p class="text-lg font-black leading-snug">' + GP.esc(t('alert_resident')) + ': ' + GP.esc(t('res_' + issue.kind)) + '</p>'
+        + '<p class="gp-muted text-sm font-semibold">' + GP.esc(GP.ago(issue.seconds_ago + elapsed))
+        + (issue.times > 1 ? ' &middot; ' + GP.esc(t('res_times', { n: issue.times })) : '') + '</p></div></div>'
+        + '<button type="button" data-action="resident-resolve" data-id="' + Number(issue.id) + '"'
+        + ' class="gp-btn mt-3 min-h-[4rem] w-full px-3 text-xl">'
+        + GP.esc(t('res_sorted')) + '</button></div>';
+    });
+    document.getElementById('alerts').innerHTML = html;
+
+    // ---- incoming holds --------------------------------------------------
+    const holds = document.getElementById('holds');
+    const live = feed.holds.filter(function (h) { return h.seconds_left - elapsed > 0; });
+    if (live.length) {
+      holds.innerHTML = live.map(function (h) {
+        return '<div class="flex items-center justify-between gap-3 rounded-xl border p-3" style="border-color: var(--line); background: rgba(255, 255, 255, 0.04)">'
+          + '<div><p class="text-lg font-black">' + GP.esc(t(h.vehicle_type === 'car' ? 'car_coming' : 'bike_coming'))
+          + (h.bay ? ' <span class="rounded px-1.5 py-0.5 text-sm" style="background: var(--gold); color: #1A1300">' + GP.esc(h.bay) + '</span>' : '') + '</p>'
+          + '<p class="gp-muted text-sm font-bold">' + GP.esc(t('kept_for')) + ' <span class="gp-num" style="color: var(--gold)">'
+          + GP.mmss(h.seconds_left - elapsed) + '</span></p></div>'
+          + '<button type="button" data-action="arrived" data-token="' + GP.esc(h.token) + '"'
+          + ' class="gp-btn emerald min-h-[3.5rem] px-4 text-lg">' + GP.esc(t('arrived')) + ' &#10003;</button>'
+          + '</div>';
+      }).join('');
+    } else {
+      holds.innerHTML = '<p class="gp-muted rounded-xl border border-dashed p-4 text-center text-sm font-semibold" style="border-color: var(--line-strong)">'
+        + GP.esc(t('no_holds')) + '</p>';
+    }
+
+    // ---- main-road kerb count ---------------------------------------------
+    const kerb = feed.kerb;
+    setText('kerb-title', t('kerb_title', { road: lane.main_road }));
+    if (!kerbTouched) {
+      kerbValue = kerb.latest !== null ? kerb.latest : (kerb.baseline !== null ? kerb.baseline : 0);
+    }
+    setText('kerb-value', kerbValue);
+    let last;
+    if (kerb.baseline === null) {
+      last = t('kerb_none');
+    } else if (kerb.latest === null) {
+      last = t('kerb_first', { b: kerb.baseline, when: GP.ago(kerb.baseline_seconds_ago + elapsed) });
+    } else {
+      last = t('kerb_both', { b: kerb.baseline, n: kerb.latest, when: GP.ago(kerb.latest_seconds_ago + elapsed) });
+    }
+    setText('kerb-last', last);
+  }
+
+  function accept(seq, data) {
+    if (seq !== requestSeq) return;   // a newer request is already out
+    feed = data;
+    fetchedAt = Date.now();
+    render();
+  }
+
+  // quiet = true is the background refresh: it never opens the PIN box.
+  async function load(quiet) {
+    const seq = ++requestSeq;
+    try {
+      accept(seq, await GP.api('/api/lanes/' + laneId() + '/attendant', 'GET', undefined, quiet));
+      document.getElementById('locked').hidden = true;
+    } catch (err) {
+      if (GP.isLocked(err) || err.code === 'key_locked') {
+        document.getElementById('locked').hidden = false;
+        if (!quiet && err.code === 'key_locked') GP.toast(GP.errText(err), 'error');
+      } else if (seq === requestSeq && !feed) {
+        GP.toast(GP.errText(err), 'error');
+      }
+    }
+  }
+
+  async function act(path, body, okKey) {
+    GP.buzz();
+    let ok = false;
+    try {
+      await GP.api(path, 'POST', body);
+      ok = true;
+      if (okKey) GP.toast(t(okKey), 'ok');
+    } catch (err) {
+      GP.toast(GP.errText(err), 'error');
+    }
+    await load(true);
+    return ok;
+  }
+
+  document.addEventListener('click', async function (event) {
+    const el = event.target.closest('[data-action]');
+    if (!el) return;
+    const action = el.dataset.action;
+    const base = '/api/lanes/' + laneId();
+    if (action === 'unlock') {
+      load(false);
+    } else if (action === 'kerb-step') {
+      kerbTouched = true;
+      kerbValue = Math.min(500, Math.max(0, kerbValue + Number(el.dataset.step)));
+      setText('kerb-value', kerbValue);
+      GP.buzz();
+    } else if (action === 'kerb-save') {
+      if (!feed) return;
+      const saved = await act('/api/kerb-counts',
+        { main_road: feed.lane.main_road, count: kerbValue, source: 'attendant' }, 't_kerb');
+      if (saved) { kerbTouched = false; render(); }
+    } else if (action === 'clear-reports') {
+      act(base + '/clear-reports', undefined, 't_cleared');
+    } else if (action === 'resident-resolve') {
+      act('/api/resident-feedback/' + Number(el.dataset.id) + '/resolve', undefined, 't_sorted');
+    } else if (action === 'arrived') {
+      act('/api/holds/' + encodeURIComponent(el.dataset.token) + '/confirm', undefined, 't_arrived');
+    } else {
+      act(base + '/adjust', { action: action });
+    }
+  });
+
+  select.addEventListener('change', function () {
+    try { localStorage.setItem('gp_attendant_lane', String(laneId())); } catch (e) { /* ignore */ }
+    feed = null;
+    kerbTouched = false;
+    load();
+  });
+  window.addEventListener('gp:lang', render);
+
+  setInterval(render, 1000);   // keep countdowns moving
+  // Pick up new holds and alerts every 3 seconds while the page is in view,
+  // and at once when the attendant comes back to it (phones pause hidden tabs).
+  setInterval(function () { if (!document.hidden) load(true); }, 3000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) load(true); });
+  load(false);
+})();
+</script>
+{% endblock %}

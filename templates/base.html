@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090B10">
+  <title>{% block title %}GullyPark Nagpur{% endblock %}</title>
+  {# Tailwind 3.4.17 browser build, bundled so every page works with no internet. #}
+  <script src="/static/vendor/tailwind/tailwind.play.js"></script>
+  <style>
+    /* ---- Dark glass theme, shared with the driver's 3D view ------------- */
+    :root {
+      --bg: #090B10; --glass: rgba(16, 20, 28, 0.85); --glass-strong: rgba(16, 20, 28, 0.9);
+      --line: rgba(255, 255, 255, 0.1); --line-strong: rgba(255, 255, 255, 0.2);
+      --text: #E8EBF2; --muted: #9BA4B6;
+      --gold: #FACC15; --emerald: #10B981; --amber: #F59E0B; --crimson: #F43F5E;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    html { -webkit-tap-highlight-color: transparent; color-scheme: dark; background: var(--bg); }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif;
+    }
+    /* Two faint pools of light behind the glass, fixed so scrolling never repaints them. */
+    body::before {
+      content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+      background:
+        radial-gradient(52rem 26rem at 8% -8%, rgba(16, 185, 129, 0.11), transparent 62%),
+        radial-gradient(46rem 24rem at 96% -6%, rgba(250, 204, 21, 0.07), transparent 60%);
+    }
+    button { touch-action: manipulation; }
+    ::selection { background: rgba(250, 204, 21, 0.3); }
+    :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+    .gp-glass {
+      background: var(--glass); border: 1px solid var(--line); border-radius: 1rem;
+      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+    }
+    .gp-glass.strong { background: var(--glass-strong); }
+    .gp-rule { border-color: var(--line); }
+    .gp-muted { color: var(--muted); }
+    .gp-label { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+    .gp-num { font-variant-numeric: tabular-nums; }
+
+    /* Header bar */
+    .gp-top { background: rgba(12, 15, 22, 0.86); border-bottom: 1px solid var(--line); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+    .gp-mark { background: var(--emerald); color: #04120c; box-shadow: 0 0 18px rgba(16, 185, 129, 0.45); }
+    .gp-nav a { color: var(--muted); border-radius: 0.5rem; transition: background 0.15s, color 0.15s; }
+    .gp-nav a:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+    .gp-nav a[aria-current="page"] { background: rgba(250, 204, 21, 0.13); color: var(--gold); box-shadow: inset 0 0 0 1px rgba(250, 204, 21, 0.38); }
+    .gp-top [data-lang] { border: 1px solid var(--line-strong); border-radius: 0.5rem; }
+
+    /* Buttons: one press feel everywhere */
+    .gp-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
+      border-radius: 0.75rem; border: 1px solid var(--line-strong); background: rgba(255, 255, 255, 0.06);
+      color: var(--text); font-weight: 800; line-height: 1.15; text-align: center; cursor: pointer;
+      transition: transform 0.12s var(--ease), background 0.15s, border-color 0.15s, box-shadow 0.15s, filter 0.15s;
+    }
+    .gp-btn:hover { background: rgba(255, 255, 255, 0.11); border-color: rgba(255, 255, 255, 0.32); }
+    .gp-btn:active { transform: translateY(1px) scale(0.975); background: rgba(255, 255, 255, 0.15); }
+    .gp-btn:disabled { opacity: 0.55; cursor: default; transform: none; }
+    .gp-btn.gold { background: var(--gold); border-color: var(--gold); color: #1A1300; box-shadow: 0 8px 26px rgba(250, 204, 21, 0.22); }
+    .gp-btn.gold:hover { background: #FDE047; border-color: #FDE047; }
+    .gp-btn.gold:active { background: #EAB308; }
+    .gp-btn.gold-line { background: rgba(250, 204, 21, 0.1); border-color: rgba(250, 204, 21, 0.55); color: var(--gold); }
+    .gp-btn.gold-line:hover { background: rgba(250, 204, 21, 0.18); border-color: var(--gold); }
+    .gp-btn.emerald { background: var(--emerald); border-color: var(--emerald); color: #04120C; box-shadow: 0 8px 26px rgba(16, 185, 129, 0.25); }
+    .gp-btn.emerald:hover { background: #34D399; border-color: #34D399; }
+    .gp-btn.emerald:active { background: #059669; }
+
+    /* Form fields */
+    .gp-input {
+      background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line-strong); border-radius: 0.65rem;
+      color: var(--text); transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+    }
+    .gp-input::placeholder { color: #6E778A; }
+    .gp-input:hover { border-color: rgba(255, 255, 255, 0.32); }
+    .gp-input:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.18); background: rgba(255, 255, 255, 0.08); }
+    select.gp-input option { background: #10141C; color: var(--text); }
+
+    /* Status pills: a hue on a dark tint of itself, with a soft glow */
+    .gp-pill {
+      display: inline-flex; align-items: center; gap: 0.4rem; flex: none; white-space: nowrap;
+      border-radius: 999px; border: 1px solid var(--line-strong); padding: 0.22rem 0.6rem;
+      font-size: 0.7rem; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; line-height: 1.3;
+      background: rgba(255, 255, 255, 0.06); color: #C5CCDA;
+    }
+    .gp-pill.wrap { white-space: normal; border-radius: 0.6rem; }
+    .gp-pill::before { content: ""; flex: none; width: 0.42rem; height: 0.42rem; border-radius: 50%; background: currentColor; }
+    .gp-pill.ok { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.5); color: #6EE7B7; box-shadow: 0 0 16px rgba(16, 185, 129, 0.22); }
+    .gp-pill.warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.5); color: #FCD34D; box-shadow: 0 0 16px rgba(245, 158, 11, 0.2); }
+    .gp-pill.bad { background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.55); color: #FDA4AF; box-shadow: 0 0 16px rgba(244, 63, 94, 0.24); }
+
+    /* Toast: a glass banner that drops in under the header */
+    #toast { top: max(0.9rem, env(safe-area-inset-top)); }
+    .gp-toast {
+      max-width: 28rem; padding: 0.8rem 1.1rem; border-radius: 0.9rem; text-align: center;
+      font-size: 0.92rem; font-weight: 700; color: var(--text);
+      background: rgba(13, 17, 24, 0.96); border: 1px solid var(--line-strong);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6); animation: gp-toast-in 0.32s var(--ease);
+    }
+    .gp-toast.ok { border-color: rgba(16, 185, 129, 0.65); color: #A7F3D0; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), 0 0 28px rgba(16, 185, 129, 0.25); }
+    .gp-toast.error { border-color: rgba(244, 63, 94, 0.65); color: #FECDD3; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), 0 0 28px rgba(244, 63, 94, 0.25); }
+    @keyframes gp-toast-in { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
+
+    /* Phones: the background never moves, so the blur buys nothing there. */
+    @media (pointer: coarse) {
+      .gp-glass, .gp-top { -webkit-backdrop-filter: none; backdrop-filter: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .gp-btn, .gp-input { transition: none; }
+      .gp-toast { animation: none; }
+    }
+    /* Phones and tablets: every control is at least 48px tall, the size a
+       thumb can hit reliably. Desktop layouts are left exactly as they were. */
+    @media (pointer: coarse), (max-width: 640px) {
+      button, select, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), header a {
+        min-height: 48px;
+      }
+      header nav a { display: inline-flex; align-items: center; }
+      header [data-lang] { min-width: 48px; }
+    }
+    @media print {
+      .no-print { display: none !important; }
+      html { color-scheme: light; background: #fff; }
+      body { background: #fff !important; color: #0f172a; }
+      body::before { display: none; }
+    }
+  </style>
+  {% block head %}{% endblock %}
+</head>
+<body class="min-h-screen antialiased {% block body_class %}{% endblock %}">
+
+  <header class="gp-top no-print">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+      <a href="/" class="flex items-center gap-2">
+        <span class="gp-mark grid h-9 w-9 place-items-center rounded-lg text-lg font-black">P</span>
+        <span class="leading-tight">
+          <span class="block text-base font-extrabold tracking-tight">GullyPark <span class="text-emerald-400">Nagpur</span></span>
+          <span class="gp-muted block text-[11px]" data-i18n="tagline">Legal side-lane parking, live</span>
+        </span>
+      </a>
+      {% if i18n %}
+      <div class="flex gap-1 text-xs font-bold sm:order-3" role="group" aria-label="Language">
+        <button type="button" data-lang="en" class="px-2 py-1.5">EN</button>
+        <button type="button" data-lang="hi" class="px-2 py-1.5">हिंदी</button>
+        <button type="button" data-lang="mr" class="px-2 py-1.5">मराठी</button>
+      </div>
+      {% endif %}
+      <nav class="gp-nav flex w-full gap-1 overflow-x-auto text-xs font-semibold sm:order-2 sm:ml-auto sm:w-auto" aria-label="Views">
+        {% set links = [("driver", "/", "Driver"), ("attendant", "/attendant", "Attendant"),
+                        ("resident", "/resident", "Resident"), ("admin", "/admin", "NMC"),
+                        ("signboard", "/signboard", "Sign")] %}
+        {% for key, href, label in links %}
+        <a href="{{ href }}" data-i18n="nav_{{ key }}"
+           class="whitespace-nowrap px-2.5 py-1.5"
+           {% if active == key %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+    </div>
+  </header>
+
+  <main>{% block content %}{% endblock %}</main>
+
+  <div id="toast" role="status" aria-live="polite"
+       class="no-print pointer-events-none fixed inset-x-0 z-[2000] flex justify-center px-4"></div>
+
+  {% include "_gp.html" %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>

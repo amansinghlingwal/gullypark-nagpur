@@ -1,0 +1,2069 @@
+{# The 3D spatial view. Everything is generated in code: no models, textures or
+   map tiles are downloaded. Included by driver.html after _kit3d.html (the
+   vehicle kit); talks to the page through GPApp. #}
+<script type="module" nonce="{{ csp_nonce }}">
+{% raw %}
+const app = window.GPApp;
+let THREE = null;
+let starting = null;
+
+// The page decides when the 3D view is wanted. A phone opens on the Lite List
+// and downloads nothing of Three.js until the driver asks for the map.
+app.provideScene(function () {
+  if (!starting) {
+    starting = main().catch(function (err) {
+      console.error('[GullyPark 3D]', err);
+      app.sceneFailed();
+    });
+  }
+  return starting;
+});
+
+async function main() {
+  THREE = await import('three');
+  const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+  const kit = window.GPKit(THREE);                 // procedural vehicles, lamp post and tree (_kit3d.html)
+
+  // ------------------------------------------------------------------ basics
+  const BG = 0x090B10;
+  const BASE_FOV = 40;
+  const STREET_FOV = 64;
+  const reduced = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const clamp = function (x, a, b) { return Math.min(b, Math.max(a, x)); };
+  const lerp = function (a, b, k) { return a + (b - a) * k; };
+  const damp = function (dt, rate) { return 1 - Math.exp(-dt * rate); };   // frame-rate independent
+  const smooth = function (a, b, x) { const k = clamp((x - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+  const rad = THREE.MathUtils.degToRad;
+
+  function cubicBezier(x1, y1, x2, y2) {
+    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+    const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    return function (x) {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let u = x;
+      for (let i = 0; i < 8; i++) {
+        const err = ((ax * u + bx) * u + cx) * u - x;
+        const slope = (3 * ax * u + 2 * bx) * u + cx;
+        if (Math.abs(err) < 1e-5 || Math.abs(slope) < 1e-6) break;
+        u -= err / slope;
+      }
+      u = clamp(u, 0, 1);
+      return ((ay * u + by) * u + cy) * u;
+    };
+  }
+  const EASE = cubicBezier(0.22, 1, 0.36, 1);
+
+  function hash32(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  function rng(seed) {
+    let s = seed >>> 0;
+    return function () {
+      s = (s + 0x6D2B79F5) >>> 0;
+      let x = Math.imul(s ^ (s >>> 15), 1 | s);
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+      return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // --------------------------------------------------------------- renderer
+  const canvas = document.getElementById('scene');
+  // Two starting tiers. A desktop gets everything. A phone or tablet gets a
+  // lower resolution cap, no multisampling on a narrow screen, fewer moving
+  // vehicles and fewer light cones, so it stays smooth without heating up.
+  // A third tier, 'low', is reached only if the frame rate collapses.
+  const isMobile = !!app.mobile;
+  let narrow = window.innerWidth < 640;
+  const quality = { tier: isMobile ? 'mobile' : 'full', traffic: isMobile ? 18 : 48 };
+  const renderer = new THREE.WebGLRenderer({
+    canvas: canvas, antialias: !(isMobile && narrow), powerPreference: isMobile ? 'default' : 'high-performance'
+  });
+  let pixelRatio = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
+  renderer.setPixelRatio(pixelRatio);
+  renderer.setClearColor(BG, 1);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(BG, 0.0016);
+  const camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 1, 2600);
+  scene.add(new THREE.HemisphereLight(0xB8C6EC, 0x10131A, 2.3));
+  const moon = new THREE.DirectionalLight(0xC9D4FF, 1.9);
+  moon.position.set(-90, 180, 70);
+  scene.add(moon);
+
+  // ----------------------------------------------- procedural canvas textures
+  function canvasTexture(w, h, draw) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+  const glowTex = canvasTexture(128, 128, function (g, w, h) {
+    const r = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    r.addColorStop(0, 'rgba(255,255,255,1)');
+    r.addColorStop(0.22, 'rgba(255,255,255,0.6)');
+    r.addColorStop(0.55, 'rgba(255,255,255,0.14)');
+    r.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = r; g.fillRect(0, 0, w, h);
+  });
+  const beamTex = canvasTexture(8, 128, function (g, w, h) {
+    const r = g.createLinearGradient(0, h, 0, 0);
+    r.addColorStop(0, 'rgba(255,255,255,0.95)');
+    r.addColorStop(0.35, 'rgba(255,255,255,0.35)');
+    r.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = r; g.fillRect(0, 0, w, h);
+  });
+  const bandTex = canvasTexture(8, 64, function (g, w, h) {
+    const r = g.createLinearGradient(0, 0, 0, h);
+    r.addColorStop(0, 'rgba(255,255,255,0)');
+    r.addColorStop(0.5, 'rgba(255,255,255,1)');
+    r.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = r; g.fillRect(0, 0, w, h);
+  });
+  function streakTexture(seed, headRight) {
+    const tex = canvasTexture(512, 32, function (g, w, h) {
+      const rnd = rng(seed);
+      for (let i = 0; i < 11; i++) {
+        const len = 34 + rnd() * 70;
+        const x = rnd() * w;
+        const y = 6 + Math.floor(rnd() * 3) * 9;
+        const alpha = 0.55 + rnd() * 0.45;
+        for (let wrap = -1; wrap <= 1; wrap++) {       // draw across the seam so it tiles
+          const x0 = x + wrap * w;
+          const grad = g.createLinearGradient(x0, 0, x0 + len, 0);
+          grad.addColorStop(headRight ? 0 : 1, 'rgba(255,255,255,0)');
+          grad.addColorStop(headRight ? 0.85 : 0.15, 'rgba(255,255,255,' + alpha.toFixed(2) + ')');
+          grad.addColorStop(headRight ? 1 : 0, 'rgba(255,255,255,' + alpha.toFixed(2) + ')');
+          g.fillStyle = grad;
+          g.fillRect(x0, y, len, 6);
+        }
+      }
+    });
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.repeat.set(2, 1);
+    return tex;
+  }
+  const streakA = streakTexture(11, true);
+  const streakB = streakTexture(29, false);
+  // Facades: one canvas for the paint, one for the light. Windows sit in a
+  // dark recess with a pale sill, and a few are lit warm.
+  const WINDOW_TILE = 16;      // world units covered by one repeat of the facade texture
+  const facade = (function () {
+    const paint = document.createElement('canvas'), light = document.createElement('canvas');
+    paint.width = paint.height = light.width = light.height = 256;
+    const g = paint.getContext('2d'), e = light.getContext('2d'), rnd = rng(77);
+    g.fillStyle = '#23262E'; g.fillRect(0, 0, 256, 256);
+    e.fillStyle = '#000'; e.fillRect(0, 0, 256, 256);
+    const lit = ['#FDE68A', '#F59E0B', '#FDE68A', '#FBBF24', '#FDE68A'];
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col < 6; col++) {
+        const x = 10 + col * 41, y = 12 + row * 49;
+        g.fillStyle = '#0A0C10'; g.fillRect(x - 3, y - 3, 30, 36);          // the recess
+        g.fillStyle = '#3C424F'; g.fillRect(x - 3, y + 33, 30, 2);          // sill catching the light
+        const on = rnd() < 0.2, colour = lit[Math.floor(rnd() * lit.length)], level = 0.55 + rnd() * 0.45;
+        g.fillStyle = on ? colour : '#0E1118';
+        g.fillRect(x, y, 24, 30);
+        if (on) { e.globalAlpha = level; e.fillStyle = colour; e.fillRect(x, y, 24, 30); e.globalAlpha = 1; }
+        [g, e].forEach(function (c) {                                       // lintel shadow and mullion
+          c.fillStyle = on ? 'rgba(5,7,10,0.45)' : 'rgba(5,7,10,0.7)';
+          c.fillRect(x, y, 24, 4);
+          c.fillRect(x + 11, y, 2, 30);
+        });
+      }
+    }
+    return [paint, light].map(function (c) {
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    });
+  })();
+  const windowTex = facade[0], windowGlowTex = facade[1];
+
+  // ------------------------------------------------- the main-road cross-section
+  // Four lanes: two each way, with a double yellow divider. India keeps left, so
+  // the side next to the lane (local +z) drives towards local -x.
+  const ROAD_HALF_LEN = 66, ROAD_HALF_W = 6.6, ROAD_Z = -9.0, SIDEWALK = 2.1;
+  const LANE_IN = 1.75, LANE_OUT = 4.95, ROAD_TILE = 8;
+  const ANISO = renderer.capabilities.getMaxAnisotropy();
+  const roadTex = canvasTexture(128, 512, function (g, w, h) {
+    const px = h / (2 * ROAD_HALF_W);                 // pixels per world unit across the road
+    const at = function (offset) { return h / 2 + offset * px; };
+    g.fillStyle = '#1A1D24'; g.fillRect(0, 0, w, h);
+    const rnd = rng(5);
+    for (let i = 0; i < 240; i++) {                   // a little wear
+      g.fillStyle = 'rgba(255,255,255,' + (rnd() * 0.03).toFixed(3) + ')';
+      g.fillRect(rnd() * w, rnd() * h, 2 + rnd() * 10, 1);
+    }
+    g.fillStyle = '#F2B90F';                          // double yellow centre divider
+    g.fillRect(0, at(-0.21), w, 0.13 * px);
+    g.fillRect(0, at(0.08), w, 0.13 * px);
+    g.fillStyle = '#E8ECF2';
+    g.fillRect(0, at(-ROAD_HALF_W + 0.22), w, 0.14 * px);          // solid edge lines
+    g.fillRect(0, at(ROAD_HALF_W - 0.36), w, 0.14 * px);
+    [-3.35, 3.35].forEach(function (offset) {                       // dashed lane lines
+      g.fillRect(0, at(offset) - 0.08 * px, w * 0.42, 0.16 * px);
+    });
+  });
+  roadTex.wrapS = THREE.RepeatWrapping;
+  roadTex.anisotropy = ANISO;
+  const zebraTex = canvasTexture(8, 32, function (g, w, h) {
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = '#fff'; g.fillRect(0, 5, w, 18);
+  });
+  zebraTex.wrapT = THREE.RepeatWrapping;
+  zebraTex.anisotropy = ANISO;
+  // Painted road arrows, drawn pointing "up" the canvas: straight on, or
+  // turning towards the side lane.
+  function arrowTexture(turn) {
+    const tex = canvasTexture(96, 240, function (g, w, h) {
+      g.clearRect(0, 0, w, h);
+      g.fillStyle = '#fff';
+      if (!turn) {
+        g.fillRect(w / 2 - 7, 78, 14, 154);
+        g.beginPath(); g.moveTo(w / 2, 8); g.lineTo(w / 2 + 27, 86); g.lineTo(w / 2 - 27, 86); g.closePath(); g.fill();
+      } else {
+        g.fillRect(w / 2 + 8, 96, 14, 136);
+        g.fillRect(w / 2 - 12, 96, 34, 14);
+        g.beginPath(); g.moveTo(5, 103); g.lineTo(44, 68); g.lineTo(44, 138); g.closePath(); g.fill();
+      }
+    });
+    tex.anisotropy = ANISO;
+    return tex;
+  }
+  const chevronTex = canvasTexture(64, 64, function (g, w, h) {
+    g.clearRect(0, 0, w, h);
+    g.strokeStyle = '#fff'; g.lineWidth = 9; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath(); g.moveTo(12, 16); g.lineTo(32, 42); g.lineTo(52, 16); g.stroke();
+  });
+  chevronTex.wrapT = THREE.RepeatWrapping;
+  const pulseTex = canvasTexture(256, 4, function (g, w, h) {
+    const grad = g.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0.3)');
+    grad.addColorStop(0.55, 'rgba(255,255,255,0.42)');
+    grad.addColorStop(0.9, 'rgba(255,255,255,1)');
+    grad.addColorStop(1, 'rgba(255,255,255,0.3)');
+    g.fillStyle = grad; g.fillRect(0, 0, w, h);
+  });
+  pulseTex.wrapS = THREE.RepeatWrapping;
+  // Tail-light streaks: bright at the vehicle (canvas bottom), tapering away.
+  const trailTex = canvasTexture(64, 128, function (g, w, h) {
+    g.shadowColor = '#fff'; g.shadowBlur = 5;
+    [16, 48].forEach(function (x) {
+      const grad = g.createLinearGradient(0, h, 0, 0);
+      grad.addColorStop(0, 'rgba(255,255,255,1)');
+      grad.addColorStop(0.28, 'rgba(255,255,255,0.5)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = grad;
+      g.beginPath(); g.moveTo(x - 8, h); g.lineTo(x + 8, h); g.lineTo(x + 1.5, 0); g.lineTo(x - 1.5, 0); g.closePath(); g.fill();
+    });
+  });
+  // Headlight throw: starts at the vehicle (canvas top) and fans out ahead.
+  const headTex = canvasTexture(128, 128, function (g, w, h) {
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(0.3, 'rgba(255,255,255,0.4)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad; g.shadowColor = '#fff'; g.shadowBlur = 10;
+    g.beginPath(); g.moveTo(w / 2 - 16, 6); g.lineTo(w / 2 + 16, 6); g.lineTo(w - 14, h); g.lineTo(14, h); g.closePath(); g.fill();
+  });
+  const coneTex = canvasTexture(8, 128, function (g, w, h) {       // streetlamp light cone, bright at the lamp
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(255,255,255,0.9)');
+    grad.addColorStop(0.3, 'rgba(255,255,255,0.3)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, w, h);
+  });
+
+  // ------------------------------------------- tiny merged-box geometry builder
+  const WHITE = [1, 1, 1];
+  class Builder {
+    constructor() { this.p = []; this.n = []; this.u = []; this.c = []; }
+    // A box centred on (x, y, z), turned by ry about the vertical axis. The
+    // underside is left out: nothing in this scene is seen from below.
+    box(w, h, d, x, y, z, ry, col, roof, uvScale, uvOffset) {
+      col = col || WHITE; roof = roof || col; uvScale = uvScale || 0; uvOffset = uvOffset || 0;
+      const hw = w / 2, hh = h / 2, hd = d / 2, cs = Math.cos(ry || 0), sn = Math.sin(ry || 0);
+      const faces = [
+        [[hw, -hh, hd], [hw, -hh, -hd], [hw, hh, -hd], [hw, hh, hd], [1, 0, 0], d, h, col],
+        [[-hw, -hh, -hd], [-hw, -hh, hd], [-hw, hh, hd], [-hw, hh, -hd], [-1, 0, 0], d, h, col],
+        [[-hw, -hh, hd], [hw, -hh, hd], [hw, hh, hd], [-hw, hh, hd], [0, 0, 1], w, h, col],
+        [[hw, -hh, -hd], [-hw, -hh, -hd], [-hw, hh, -hd], [hw, hh, -hd], [0, 0, -1], w, h, col],
+        [[-hw, hh, hd], [hw, hh, hd], [hw, hh, -hd], [-hw, hh, -hd], [0, 1, 0], 0, 0, roof]
+      ];
+      const order = [0, 1, 2, 0, 2, 3];
+      for (let f = 0; f < faces.length; f++) {
+        const face = faces[f], nx = face[4][0], ny = face[4][1], nz = face[4][2];
+        const fu = face[5] * uvScale, fv = face[6] * uvScale;
+        const off = (fu || fv) ? uvOffset : 0;
+        const uv = [[off, off], [off + fu, off], [off + fu, off + fv], [off, off + fv]];
+        for (let k = 0; k < 6; k++) {
+          const v = face[order[k]];
+          this.p.push(x + v[0] * cs + v[2] * sn, y + v[1], z - v[0] * sn + v[2] * cs);
+          this.n.push(nx * cs + nz * sn, ny, -nx * sn + nz * cs);
+          this.u.push(uv[order[k]][0], uv[order[k]][1]);
+          this.c.push(face[7][0], face[7][1], face[7][2]);
+        }
+      }
+      return this;
+    }
+    geometry() {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.u, 2));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+      return geo;
+    }
+  }
+  function flat(w, d) { return new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2); }
+
+  const unitPad = flat(1, 1);
+  unitPad.userData.keep = true;                    // shared by every pad, pool and light streak
+  const lampModel = kit.createStreetlamp(), treeModel = kit.createTree();
+  const CONE_H = kit.LAMP_HEAD[1];
+  const coneGeo = new THREE.ConeGeometry(3.2, CONE_H, isMobile ? 8 : 14, 1, true).translate(0, -CONE_H / 2, 0);
+  coneGeo.userData.keep = true;
+  function tiledFlat(w, d, ru, rv) {               // a ground plane whose texture repeats ru x rv times
+    const geo = flat(w, d), uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * ru, uv.getY(i) * rv);
+    return geo;
+  }
+
+  // Shared materials.
+  const additive = function (extra) {
+    return new THREE.MeshBasicMaterial(Object.assign({
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+    }, extra));
+  };
+  const roadMat = new THREE.MeshBasicMaterial({ map: roadTex });
+  const junctionMat = new THREE.MeshBasicMaterial({ color: 0x1A1D24, side: THREE.DoubleSide });
+  const paveMat = new THREE.MeshLambertMaterial({ color: 0x4A505E });
+  const kerbPaintMat = new THREE.MeshBasicMaterial({ color: 0xF2B90F, toneMapped: false });
+  const zebraMat = new THREE.MeshBasicMaterial({ map: zebraTex, color: 0xD6DBE3, alphaTest: 0.5 });
+  const arrowMats = [false, true].map(function (turn) {
+    return new THREE.MeshBasicMaterial({ map: arrowTexture(turn), color: 0xD6DBE3, alphaTest: 0.5 });
+  });
+  const coneMat = additive({ map: coneTex, color: 0xFFC56E, opacity: 0.17, side: THREE.DoubleSide });
+  const haloPointsMat = new THREE.PointsMaterial({
+    map: glowTex, color: 0xFFD38A, size: 9, sizeAttenuation: true, transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  const trailMat = additive({ map: trailTex });
+  const headMat = additive({ map: headTex });
+  const signalMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+  const navTubeMat = additive({ map: pulseTex, color: 0x2EE6C5, opacity: 0 });
+  const navGlowMat = additive({ map: bandTex, color: 0x12B8A0, opacity: 0, side: THREE.DoubleSide });
+  const chevronMat = additive({ map: chevronTex, color: 0x34F5A8, opacity: 0 });
+  const padMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+  const padGlowMat = new THREE.MeshBasicMaterial({
+    map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+  });
+  const facadeMat = new THREE.MeshLambertMaterial({
+    map: windowTex, emissiveMap: windowGlowTex, emissive: 0xffffff, emissiveIntensity: 1.15, vertexColors: true
+  });
+  const poolMat = new THREE.MeshBasicMaterial({
+    map: glowTex, color: 0xFFB04A, transparent: true, opacity: 0.5,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  const asphaltMat = new THREE.MeshBasicMaterial({ color: 0x10131A });
+  const roadLineMat = new THREE.MeshBasicMaterial({ color: 0x3B4250 });
+  const streakMatA = new THREE.MeshBasicMaterial({
+    map: streakA, color: 0xFF2D45, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+  });
+  const streakMatB = new THREE.MeshBasicMaterial({
+    map: streakB, color: 0xFFA826, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+  });
+  const kerbGlowMat = new THREE.MeshBasicMaterial({
+    map: glowTex, color: 0xF43F5E, transparent: true, opacity: 0.55,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  const roadHazeMat = new THREE.MeshBasicMaterial({
+    map: bandTex, color: 0xE11D48, transparent: true, opacity: 0.34,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  const haloMat = new THREE.MeshBasicMaterial({
+    map: glowTex, color: 0xF59E0B, transparent: true, opacity: 0.3,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  const laneStripMat = new THREE.MeshBasicMaterial({ color: 0x15181F });
+  const laneLineMat = new THREE.MeshBasicMaterial({ color: 0xFDE7A6, toneMapped: false });
+  const barrierMat = new THREE.MeshBasicMaterial({ color: 0xEF4444, toneMapped: false });
+
+  const COL = {
+    free: new THREE.Color('#10B981'), hover: new THREE.Color('#A7F3D0'), taken: new THREE.Color('#141821'),
+    held: new THREE.Color('#B45309'), gold: new THREE.Color('#FACC15'), blocked: new THREE.Color('#5B1620'),
+    black: new THREE.Color('#000000'),
+    tone: {
+      green: new THREE.Color('#10B981'), amber: new THREE.Color('#F59E0B'),
+      red: new THREE.Color('#EF4444'), none: new THREE.Color('#475569')
+    }
+  };
+
+  // ------------------------------------------------------------ world layout
+  // Where each known main road runs (degrees from east-west) and which side of
+  // it the lane branches off. Unknown roads - lanes NMC registers later - get
+  // a direction derived from the road name, so the scene needs no code change.
+  const ROADS = {
+    'WHC Road': [0, -1], 'Sitabuldi Main Rd': [90, 1], 'Central Avenue': [0, 1],
+    'Residency Road': [14, -1], 'Mount Road': [98, -1]
+  };
+  const LANE_HALF_WIDTH = {
+    'SUV & Sedan Safe': 3.0, 'All Vehicles Safe': 3.2, 'Sedan Safe': 2.6,
+    'Hatchback / Compact Only': 2.2, 'Two-Wheelers Only': 1.5
+  };
+  const ROAD_LEN = 2 * ROAD_HALF_LEN;
+  const CAR_DEPTH = 5.0, CAR_PITCH = 2.75, BIKE_DEPTH = 2.1, BIKE_PITCH = 1.05;
+
+  function layoutLane(lane) {
+    const hw = LANE_HALF_WIDTH[lane.width_label] || 2.6;
+    const bays = [];
+    let z = 3;
+    const cars = lane.car_capacity, bikes = lane.bike_capacity;
+    for (let i = 0; i < cars; i++) {
+      const side = i % 2 === 0 ? -1 : 1, row = Math.floor(i / 2);
+      bays.push({
+        type: 'car', n: i + 1, side: side, x: side * (hw + CAR_DEPTH / 2), z: z + row * CAR_PITCH + CAR_PITCH / 2,
+        ry: 0, hx: CAR_DEPTH / 2 - 0.14, hz: CAR_PITCH / 2 - 0.15
+      });
+    }
+    if (cars > 0) z += Math.ceil(cars / 2) * CAR_PITCH + 1.2;
+    for (let i = 0; i < bikes; i++) {
+      const side = i % 2 === 0 ? -1 : 1, row = Math.floor(i / 2);
+      bays.push({
+        type: 'bike', n: i + 1, side: side, x: side * (hw + BIKE_DEPTH / 2), z: z + row * BIKE_PITCH + BIKE_PITCH / 2,
+        ry: side * 0.5, hx: 1.0, hz: 0.36                       // angled two-wheeler bays
+      });
+    }
+    if (bikes > 0) z += Math.ceil(bikes / 2) * BIKE_PITCH;
+    return { hw: hw, bays: bays, Lp: z + 2.5, W: hw + (cars > 0 ? CAR_DEPTH : BIKE_DEPTH) + 0.7 };
+  }
+
+  function planSites(lanes) {
+    if (!lanes.length) return [];
+    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+    lanes.forEach(function (l) {
+      minLat = Math.min(minLat, l.lat); maxLat = Math.max(maxLat, l.lat);
+      minLng = Math.min(minLng, l.lng); maxLng = Math.max(maxLng, l.lng);
+    });
+    const lat0 = (minLat + maxLat) / 2, lng0 = (minLng + maxLng) / 2;
+    const metresPerLng = 111320 * Math.cos(rad(lat0)), SCALE = 14;   // 1 unit = 14 m between districts
+    const sites = lanes.map(function (lane) {
+      const plan = layoutLane(lane);
+      const road = ROADS[lane.main_road];
+      const h = hash32(lane.main_road);
+      const angle = rad(road ? road[0] : (h % 8) * 22.5);
+      const side = road ? road[1] : ((h >>> 4) % 2 ? 1 : -1);
+      return {
+        id: lane.id, lane: lane, plan: plan, Lp: plan.Lp, W: plan.W, hw: plan.hw,
+        cx: (lane.lng - lng0) * metresPerLng / SCALE,
+        cz: -(lane.lat - lat0) * 110574 / SCALE,
+        n: new THREE.Vector3(-Math.sin(angle) * side, 0, Math.cos(angle) * side)
+      };
+    });
+    // Real lanes sit a few hundred metres apart; push the pockets apart until
+    // each has room, keeping the districts in their true compass positions.
+    for (let pass = 0; pass < 80; pass++) {
+      let moved = false;
+      for (let i = 0; i < sites.length; i++) {
+        for (let j = i + 1; j < sites.length; j++) {
+          const a = sites[i], b = sites[j];
+          let dx = b.cx - a.cx, dz = b.cz - a.cz;
+          let dist = Math.hypot(dx, dz);
+          const need = 70;
+          if (dist >= need) continue;
+          if (dist < 0.01) { dx = Math.cos(i * 2.4 + j); dz = Math.sin(i * 2.4 + j); dist = 1; }
+          const push = (need - dist) / 2 + 0.05;
+          a.cx -= dx / dist * push; a.cz -= dz / dist * push;
+          b.cx += dx / dist * push; b.cz += dz / dist * push;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    return sites;
+  }
+
+  // --------------------------------------------------------------- the world
+  const world = { group: null, sites: [], byId: {}, bays: [], signature: '', bounds: null, roadLabels: [] };
+  const labelsEl = document.getElementById('labels');
+  const topEl = document.getElementById('top'), dockInner = document.getElementById('dock-inner');
+  const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpS = new THREE.Vector3(), tmpP = new THREE.Vector3();
+  const UP = new THREE.Vector3(0, 1, 0);
+  const tmpC = new THREE.Color(), tmpC2 = new THREE.Color();
+
+  function signatureOf(lanes) {
+    return lanes.map(function (l) {
+      return [l.id, l.car_capacity, l.bike_capacity, l.width_label, l.lat, l.lng, l.main_road].join(':');
+    }).join('|');
+  }
+  function instanced(geo, mat, count, dynamic) {
+    const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, count));
+    mesh.count = count;
+    mesh.frustumCulled = false;
+    if (dynamic) mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    return mesh;
+  }
+  // Static pieces that share a material (road surfaces, painted markings,
+  // pavements, glow planes) are merged into one mesh per material, so the
+  // whole street scene costs a handful of draw calls however many lanes exist.
+  function mergeGeometries(list) {
+    let vertices = 0, indices = 0;
+    list.forEach(function (geo) {
+      const count = geo.attributes.position.count;
+      vertices += count;
+      indices += geo.index ? geo.index.count : count;
+    });
+    const position = new Float32Array(vertices * 3), normal = new Float32Array(vertices * 3), uv = new Float32Array(vertices * 2);
+    const index = vertices > 65535 ? new Uint32Array(indices) : new Uint16Array(indices);
+    let v = 0, k = 0;
+    list.forEach(function (geo) {
+      const count = geo.attributes.position.count;
+      position.set(geo.attributes.position.array, v * 3);
+      if (geo.attributes.normal) normal.set(geo.attributes.normal.array, v * 3);
+      else for (let i = 0; i < count; i++) normal[(v + i) * 3 + 1] = 1;
+      if (geo.attributes.uv) uv.set(geo.attributes.uv.array, v * 2);
+      if (geo.index) for (let i = 0; i < geo.index.count; i++) index[k++] = geo.index.array[i] + v;
+      else for (let i = 0; i < count; i++) index[k++] = v + i;
+      v += count;
+    });
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.BufferAttribute(position, 3));
+    out.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+    out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    out.setIndex(new THREE.BufferAttribute(index, 1));
+    return out;
+  }
+  const IDENTITY = new THREE.Matrix4(), HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
+  function makeBatch() {
+    const groups = new Map();
+    return {
+      // `matrix` places the piece in the world; the geometry is used up.
+      add: function (material, geometry, matrix, order) {
+        if (geometry.userData.keep) geometry = geometry.clone();
+        geometry.applyMatrix4(matrix);
+        let group = groups.get(material);
+        if (!group) { group = { list: [], order: order || 0 }; groups.set(material, group); }
+        group.list.push(geometry);
+      },
+      build: function (root) {
+        groups.forEach(function (group, material) {
+          const mesh = new THREE.Mesh(mergeGeometries(group.list), material);
+          mesh.renderOrder = group.order;
+          mesh.frustumCulled = false;
+          group.list.forEach(function (geo) { geo.dispose(); });
+          root.add(mesh);
+        });
+      }
+    };
+  }
+  // Instance matrix for something placed in a lane's own frame.
+  function localMatrix(site, x, y, z, ry, sx, sy, sz) {
+    tmpP.set(x, y, z);
+    tmpQ.setFromAxisAngle(UP, ry);
+    tmpS.set(sx, sy, sz);
+    return tmpM.compose(tmpP, tmpQ, tmpS).premultiply(site.group.matrixWorld);
+  }
+
+  function disposeWorld() {
+    if (!world.group) return;
+    world.group.traverse(function (obj) {
+      if (obj.geometry && !obj.geometry.userData.keep) obj.geometry.dispose();
+      if (obj.userData.ownMaterial) {
+        if (obj.userData.ownMap && obj.material.map) obj.material.map.dispose();
+        obj.material.dispose();
+      }
+      if (obj.isInstancedMesh) obj.dispose();
+    });
+    scene.remove(world.group);
+    world.roadLabels.forEach(function (r) { r.el.remove(); });
+    world.roadLabels = [];
+    nav.site = nav.group = null;                   // the turn-in path went with the old world
+  }
+
+  // -------------------------------------------------------------- the fleet
+  // Every vehicle in the scene - parked in a bay, parked on the kerb or moving
+  // in traffic - is one instance in a pool per model colourway.
+  const CAR_KINDS = { 'Hatchback / Compact Only': ['hatch'], 'Sedan Safe': ['hatch', 'sedan', 'sedan'] };
+  const ANY_CAR = ['hatch', 'sedan', 'suv', 'hatch', 'sedan'];
+  const BIKE_KINDS = ['scooter', 'moto', 'scooter'];
+  const KERB_MIX = ['hatch', 'sedan', 'auto', 'suv', 'auto', 'sedan'];
+  const TRAFFIC_MIX = ['hatch', 'sedan', 'hatch', 'suv', 'auto', 'sedan', 'scooter', 'auto', 'moto', 'suv', 'hatch', 'scooter'];
+  function makeFleet() {
+    const pools = {}, list = [];
+    return {
+      reserve: function (kind, pick) {
+        const variants = kit.models[kind], variant = pick % variants.length, key = kind + variant;
+        let pool = pools[key];
+        if (!pool) { pool = pools[key] = { model: variants[variant], count: 0, mesh: null, dirty: false }; list.push(pool); }
+        return { pool: pool, index: pool.count++, kind: kind, info: variants[variant].userData };
+      },
+      build: function (root) {
+        tmpM.makeScale(0, 0, 0);
+        list.forEach(function (pool) {
+          pool.mesh = instanced(pool.model.geometry, kit.material, pool.count, true);
+          for (let i = 0; i < pool.count; i++) pool.mesh.setMatrixAt(i, tmpM);
+          root.add(pool.mesh);
+        });
+      },
+      place: function (handle, matrix) { handle.pool.mesh.setMatrixAt(handle.index, matrix); handle.pool.dirty = true; },
+      flush: function () {
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].dirty) { list[i].mesh.instanceMatrix.needsUpdate = true; list[i].dirty = false; }
+        }
+      }
+    };
+  }
+
+  // Stretches of a road, end to end, that are left once `gaps` are cut out.
+  function spans(gaps) {
+    const out = [];
+    let x = -ROAD_HALF_LEN;
+    gaps.slice().sort(function (a, b) { return a[0] - b[0]; }).forEach(function (gap) {
+      if (gap[0] > x) out.push([x, Math.min(gap[0], ROAD_HALF_LEN)]);
+      x = Math.max(x, gap[1]);
+    });
+    if (x < ROAD_HALF_LEN) out.push([x, ROAD_HALF_LEN]);
+    return out.filter(function (s) { return s[1] - s[0] > 0.6; });
+  }
+  function inSpans(list, x, margin) {
+    return list.some(function (s) { return x > s[0] + margin && x < s[1] - margin; });
+  }
+  function nearStep(x, origin, step, tolerance) {                    // is x close to origin + k * step?
+    const r = (((x - origin) % step) + step) % step;
+    return r < tolerance || r > step - tolerance;
+  }
+
+  // A block with windows, a lighter rooftop parapet and the roof set inside it.
+  function building(b, w, h, d, x, z, shade, uvOffset, y0) {
+    b.box(w, h, d, x, y0 + h / 2, z, 0, [shade, shade, shade * 1.08], [shade, shade, shade], 1 / WINDOW_TILE, uvOffset);
+    b.box(w + 0.4, 0.36, d + 0.4, x, y0 + h + 0.06, z, 0,
+          [shade * 1.7, shade * 1.74, shade * 1.9], [shade * 1.5, shade * 1.55, shade * 1.7]);
+    if (w > 1.4 && d > 1.4) {
+      b.box(w - 0.7, 0.08, d - 0.7, x, y0 + h + 0.22, z, 0, [shade, shade, shade], [shade * 0.72, shade * 0.75, shade * 0.86]);
+    }
+  }
+
+  // Where two main roads cross: note the stretch on each (pavements, lamps and
+  // parked rows keep out of it), lay a clean junction box and add a signal.
+  // A road that meets another right at its own end stops there instead (a
+  // T-junction): its traffic appears and leaves short of the junction.
+  function findCrossings(batch) {
+    world.crossings = [];
+    const top = 0.02 + world.sites.length * 0.012;
+    for (let i = 0; i < world.sites.length; i++) {
+      for (let j = i + 1; j < world.sites.length; j++) {
+        const a = world.sites[i], b = world.sites[j];
+        const sin = a.u.x * b.u.z - a.u.z * b.u.x;
+        if (Math.abs(sin) < 0.2) continue;                             // near-parallel roads
+        const pa = a.toWorld(0, 0, ROAD_Z), pb = b.toWorld(0, 0, ROAD_Z);
+        const dx = pb.x - pa.x, dz = pb.z - pa.z;
+        const ta = (dx * b.u.z - dz * b.u.x) / sin;                    // how far along road a
+        const tb = (dx * a.u.z - dz * a.u.x) / sin;                    // how far along road b
+        const reach = ROAD_HALF_W / Math.abs(sin);
+        if (Math.abs(ta) > ROAD_HALF_LEN + reach || Math.abs(tb) > ROAD_HALF_LEN + reach) continue;
+        a.cuts.push({ x: ta, half: reach });
+        b.cuts.push({ x: tb, half: reach });
+        const endA = Math.abs(ta) > ROAD_HALF_LEN - reach - 9, endB = Math.abs(tb) > ROAD_HALF_LEN - reach - 9;
+        if (endA) a.ends.push({ x: ta, half: reach });
+        if (endB) b.ends.push({ x: tb, half: reach });
+        if (Math.abs(ta) + reach > ROAD_HALF_LEN + 0.5 || Math.abs(tb) + reach > ROAD_HALF_LEN + 0.5) continue;
+        const c = pa.clone().addScaledVector(a.u, ta), r = reach + 0.05, pos = [];
+        [[1, 1], [1, -1], [-1, -1], [-1, 1]].forEach(function (k) {
+          pos.push(c.x + (a.u.x * k[0] + b.u.x * k[1]) * r, top + 0.004, c.z + (a.u.z * k[0] + b.u.z * k[1]) * r);
+        });
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setIndex([0, 1, 2, 0, 2, 3]);
+        batch.add(junctionMat, geo, IDENTITY);
+        if (!endA && !endB) world.crossings.push({ a: a, b: b, xa: ta, xb: tb, half: reach + 1.2, phase: (i * 5 + j * 3) % 16 });
+      }
+    }
+  }
+  function signalFor(cross, time) {                // which road has green: 'a', 'b', or '' while all are red
+    const t = (time + cross.phase) % 16.4;
+    return t < 6 ? 'a' : (t < 8.2 ? '' : (t < 14.2 ? 'b' : ''));
+  }
+
+  // The floating "P | 42 BAYS AVAILABLE" sign over a lane entrance.
+  function makeSign() {
+    const c = document.createElement('canvas');
+    c.width = 384; c.height = 512;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = ANISO;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false, opacity: 0, toneMapped: false
+    }));
+    sprite.userData.ownMaterial = sprite.userData.ownMap = true;
+    sprite.scale.set(4.2, 5.6, 1);
+    sprite.renderOrder = 6;
+    return { sprite: sprite, tex: tex, canvas: c, key: null, fade: 0 };
+  }
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+  const SIGN_TONE = { green: '#34D399', amber: '#FBBF24', red: '#FB7185' };
+  const SIGN_FONT = ' system-ui, "Segoe UI", Roboto, "Noto Sans", "Nirmala UI", sans-serif';
+  function drawSign(site) {
+    const info = app.beacon(site.id), sign = site.sign;
+    const key = info.count + '|' + info.label + '|' + info.tone;
+    if (sign.key === key) return;
+    sign.key = key;
+    const c = sign.canvas, g = c.getContext('2d'), w = c.width, h = c.height;
+    const tone = SIGN_TONE[info.tone] || SIGN_TONE.green;
+    g.clearRect(0, 0, w, h);
+    roundRect(g, 22, 14, w - 44, h - 28, 46);
+    g.fillStyle = 'rgba(7, 18, 26, 0.8)'; g.fill();
+    g.lineWidth = 7; g.strokeStyle = tone; g.stroke();
+    roundRect(g, w / 2 - 76, 46, 152, 152, 30);                       // the blue parking plate
+    g.fillStyle = '#2563EB'; g.fill();
+    g.lineWidth = 8; g.strokeStyle = '#DBEAFE'; g.stroke();
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#fff'; g.font = '900 122px' + SIGN_FONT; g.fillText('P', w / 2, 128);
+    g.fillStyle = tone; g.font = '800 148px' + SIGN_FONT; g.fillText(info.count, w / 2, 294, w - 96);
+    g.fillStyle = '#E6FFF6'; g.font = '800 44px' + SIGN_FONT;
+    const words = info.label.split(' ');
+    let rows = [info.label];
+    if (words.length > 1 && g.measureText(info.label).width > w - 150) {
+      const cut = Math.ceil(words.length / 2);
+      rows = [words.slice(0, cut).join(' '), words.slice(cut).join(' ')];
+    }
+    rows.forEach(function (row, i) { g.fillText(row, w / 2, (rows.length > 1 ? 398 : 424) + i * 52, w - 96); });
+    sign.tex.needsUpdate = true;
+  }
+
+  function buildWorld(lanes) {
+    disposeWorld();
+    const root = new THREE.Group();
+    world.group = root;
+    world.signature = signatureOf(lanes);
+    world.sites = planSites(lanes);
+    world.byId = {};
+    world.bays = [];
+    hover.lane = hover.bay = hover.road = null;
+    scene.add(root);
+    const fleet = world.fleet = makeFleet();
+
+    // -- ground
+    const ground = new THREE.Mesh(flat(3000, 3000), new THREE.MeshBasicMaterial({ color: 0x0B0D13 }));
+    ground.userData.ownMaterial = true;
+    ground.position.y = -0.15;
+    root.add(ground);
+
+    // -- each lane's own frame first, so the roads can be checked against each other
+    world.sites.forEach(function (site, index) {
+      world.byId[site.id] = site;
+      site.u = new THREE.Vector3(site.n.z, 0, -site.n.x);            // the lane's local +X in world space
+      const g = new THREE.Group();
+      g.position.set(site.cx - site.n.x * site.Lp / 2, 0, site.cz - site.n.z * site.Lp / 2);   // lane entrance
+      g.rotation.y = Math.atan2(site.n.x, site.n.z);
+      g.updateMatrixWorld(true);
+      root.add(g);
+      site.group = g;
+      site.inverse = g.matrixWorld.clone().invert();
+      site.toWorld = function (x, y, z) { return new THREE.Vector3(x, y, z).applyMatrix4(g.matrixWorld); };
+      site.roadY = 0.02 + index * 0.012;          // each road its own height: no flicker where two cross
+      site.cuts = [];
+      site.ends = [];
+    });
+    const batch = makeBatch();
+    findCrossings(batch);
+    const topY = 0.02 + world.sites.length * 0.012;
+
+    let carBays = 0, bikeBays = 0;
+    const lamps = [], trees = [], kerb = [];
+    const rndStreet = rng(4242);
+    const nearZ0 = ROAD_Z + ROAD_HALF_W, farZ1 = ROAD_Z - ROAD_HALF_W;       // the two kerb lines
+
+    world.sites.forEach(function (site) {
+      const lane = site.lane, plan = site.plan, Lp = site.Lp, W = site.W, hw = site.hw, g = site.group;
+      site.center = site.toWorld(0, 0, Lp / 2);
+      site.labelPos = site.toWorld(0, 5, Lp / 2);
+      site.box = new THREE.Box3(new THREE.Vector3(-W, 0, -1), new THREE.Vector3(W, 2.6, Lp));
+      site.roadBox = new THREE.Box3(
+        new THREE.Vector3(-ROAD_HALF_LEN, 0, ROAD_Z - ROAD_HALF_W), new THREE.Vector3(ROAD_HALF_LEN, 1.2, ROAD_Z + ROAD_HALF_W));
+      site.hover = 0; site.flank = 0.1; site.beam = 0.5; site.blocked = false; site.tone = 'green';
+      const put = function (material, geometry, x, y, z, ry, order) {      // a static piece, in this lane's frame
+        batch.add(material, geometry, localMatrix(site, x, y, z, ry || 0, 1, 1, 1), order);
+      };
+
+      // -- the warm, golden-lit pocket
+      site.slabMat = new THREE.MeshLambertMaterial({ color: 0x241B0C, emissive: 0xF5A524, emissiveIntensity: 0.2 });
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(2 * W, 0.2, Lp + 1), site.slabMat);
+      slab.userData.ownMaterial = true;
+      slab.position.set(0, 0, (Lp - 1) / 2);
+      g.add(slab);
+      put(laneStripMat, flat(2 * hw, Lp + 1), 0, 0.13, (Lp - 1) / 2);
+      [-1, 1].forEach(function (s) {                                  // lane boundary markings
+        put(laneLineMat, flat(0.14, Lp - 0.5), s * hw, 0.16, Lp / 2 + 0.25);
+      });
+      put(laneLineMat, flat(2 * hw, 0.4), 0, 0.16, 0.3);              // threshold at the entrance
+      for (let z = 6; z < Lp - 3; z += 7) put(roadLineMat, flat(0.12, 1.6), 0, 0.16, z);   // centre dashes
+
+      // -- buildings flanking the lane. They stay as low plinths in the aerial
+      //    views (so no bay is hidden) and rise to full height at street level.
+      const rnd = rng(hash32('flank' + lane.id));
+      const fb = new Builder();
+      [-1, 1].forEach(function (s) {
+        let z = 0.3;
+        while (z < Lp + 1) {
+          const len = Math.min(5 + rnd() * 5, Lp + 1.5 - z), depth = 5 + rnd() * 3, h = 5.5 + rnd() * 5;
+          building(fb, depth, h, len - 0.4, s * (W + 0.5 + depth / 2), z + len / 2, 0.95, rnd(), 0);
+          z += len;
+        }
+      });
+      building(fb, 2 * W + 6, 6.5, 5, 0, Lp + 3.2, 0.95, rnd(), 0);
+      site.flanks = new THREE.Mesh(fb.geometry(), facadeMat);
+      site.flanks.scale.y = site.flank;
+      g.add(site.flanks);
+
+      // -- "blocked" barrier across the entrance
+      site.barrier = new THREE.Mesh(new THREE.BoxGeometry(2 * hw + 1, 0.35, 0.25), barrierMat);
+      site.barrier.position.set(0, 1.0, 1.4);
+      site.barrier.visible = false;
+      g.add(site.barrier);
+
+      // -- status beam over the entrance (seen from the aerial view)
+      site.beamMat = new THREE.MeshBasicMaterial({
+        map: beamTex, color: 0x10B981, transparent: true, opacity: 0.5, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+      });
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 16, 1, true).translate(0, 0.5, 0), site.beamMat);
+      beam.userData.ownMaterial = true;
+      beam.position.set(0, 0.1, 0.4);
+      beam.scale.set(2.2, 30, 2.2);
+      g.add(beam);
+      site.beamMesh = beam;
+
+      // -- floating P sign over an emerald diamond at the entrance
+      site.sign = makeSign();
+      site.sign.sprite.position.set(0, 5.4, 0.2);
+      g.add(site.sign.sprite);
+      site.diamond = new THREE.Mesh(flat(1.9, 1.9), additive({ color: 0x10B981, opacity: 0 }));
+      site.diamond.userData.ownMaterial = true;
+      site.diamond.position.set(0, 0.19, 0.2);
+      site.diamond.rotation.y = Math.PI / 4;
+      site.diamond.renderOrder = 3;
+      g.add(site.diamond);
+
+      // -- the choked main road this lane branches off: carriageway, pavements
+      put(roadMat, tiledFlat(ROAD_LEN, 2 * ROAD_HALF_W, ROAD_LEN / ROAD_TILE, 1), 0, site.roadY, ROAD_Z);
+      put(junctionMat, flat(2 * hw + 1.6, SIDEWALK + 0.5), 0, 0.03, nearZ0 + SIDEWALK / 2);    // lane mouth
+      put(roadHazeMat, flat(ROAD_LEN, 26), 0, topY + 0.02, ROAD_Z, 0, 1);
+      put(haloMat, flat(2 * W + 30, Lp + 30), 0, 0.05, Lp / 2, 0, 1);    // warm pool around the pocket
+      put(streakMatA, flat(ROAD_LEN, 2.8), 0, topY + 0.03, ROAD_Z + LANE_IN);
+      put(streakMatB, flat(ROAD_LEN, 2.8), 0, topY + 0.03, ROAD_Z - LANE_IN);
+
+      const crossGaps = site.cuts.map(function (c) {
+        return [c.x - c.half - SIDEWALK - 0.5, c.x + c.half + SIDEWALK + 0.5];
+      });
+      const nearSpans = spans(crossGaps.concat([[-hw - 0.8, hw + 0.8]])), farSpans = spans(crossGaps);
+      const pave = new Builder(), paint = new Builder();
+      nearSpans.forEach(function (s) {
+        pave.box(s[1] - s[0], 0.16, SIDEWALK, (s[0] + s[1]) / 2, 0.08, nearZ0 + SIDEWALK / 2, 0);
+      });
+      farSpans.forEach(function (s) {
+        pave.box(s[1] - s[0], 0.16, SIDEWALK, (s[0] + s[1]) / 2, 0.08, farZ1 - SIDEWALK / 2, 0);
+      });
+      put(paveMat, pave.geometry(), 0, 0, 0);
+      [-1, 1].forEach(function (s) {                                  // yellow kerb paint at the lane entrance
+        paint.box(5, 0.19, 0.24, s * (hw + 3.3), 0.095, nearZ0 + 0.1, 0);
+        paint.box(0.24, 0.19, SIDEWALK, s * (hw + 0.9), 0.095, nearZ0 + SIDEWALK / 2, 0);
+      });
+      put(kerbPaintMat, paint.geometry(), 0, 0, 0);
+
+      // -- painted markings: zebra crossings, and arrows on the approach
+      const markY = topY + 0.012;
+      const openRoad = function (x) { return inSpans(farSpans, x, 2); };
+      [-1, 1].forEach(function (s) {
+        const x = s * (hw + 4.8);
+        if (!openRoad(x)) return;
+        put(zebraMat, tiledFlat(2.7, 2 * ROAD_HALF_W - 1.1, 1, (2 * ROAD_HALF_W - 1.1) / 1.15), x, markY, ROAD_Z);
+      });
+      put(zebraMat, tiledFlat(SIDEWALK - 0.5, 2 * hw + 0.4, 1, (2 * hw + 0.4) / 1.0),
+          0, 0.045, nearZ0 + SIDEWALK / 2 - 0.1, Math.PI / 2);       // across the lane mouth
+      const arrow = function (x, offset, dir, turn) {      // dir: +1 travels towards +x, -1 towards -x
+        if (!openRoad(x)) return;
+        put(arrowMats[turn ? 1 : 0], flat(1.3, 3.5), x, markY, ROAD_Z - dir * offset, dir > 0 ? -Math.PI / 2 : Math.PI / 2);
+      };
+      [hw + 11.5, hw + 23].forEach(function (x) {
+        arrow(x, LANE_OUT, -1, true);          // kerb lane: turn into the side lane
+        arrow(x, LANE_IN, -1, false);
+        arrow(-x, LANE_OUT, 1, false);
+        arrow(-x, LANE_IN, 1, false);
+      });
+
+      // -- the bottleneck: vehicles left in the kerb lane of the main road
+      site.blocks = { '-1': [], '1': [] };
+      const roomFor = function (x0, x1, dir) {
+        if (x0 < -ROAD_HALF_LEN + 10 || x1 > ROAD_HALF_LEN - 10) return false;
+        if (dir < 0 ? (x0 < hw + 27 && x1 > -hw - 9) : (x0 < hw + 9 && x1 > -hw - 9)) return false;   // entrance stays clear
+        return !site.cuts.some(function (c) { return x1 > c.x - c.half - 8 && x0 < c.x + c.half + 8; });
+      };
+      [{ dir: -1, count: 4, starts: [hw + 28, hw + 32, -44, -38, -32] },
+       { dir: 1, count: 3, starts: [-42, -34, -27, 14, 22, 30, 38] }].forEach(function (row) {
+        const length = row.count * 5.6;
+        const x0 = row.starts.find(function (x) { return roomFor(x, x + length, row.dir); });
+        if (x0 === undefined) return;
+        for (let i = 0; i < row.count; i++) {
+          const kind = KERB_MIX[Math.floor(rndStreet() * KERB_MIX.length)];
+          kerb.push({
+            site: site, x: x0 + 2.8 + i * 5.6 + (rndStreet() - 0.5) * 0.8, z: ROAD_Z - row.dir * (LANE_OUT + 0.45),
+            ry: row.dir > 0 ? Math.PI / 2 : -Math.PI / 2, handle: fleet.reserve(kind, Math.floor(rndStreet() * 8))
+          });
+        }
+        const s0 = row.dir > 0 ? x0 + ROAD_HALF_LEN : ROAD_HALF_LEN - (x0 + length);
+        site.blocks[row.dir].push([s0 - 0.5, s0 + length + 0.5]);
+      });
+
+      // -- streetlamps along the lane and on both pavements; trees between them
+      let k = 0;
+      for (let z = 3.5; z < Lp - 1; z += 8.5, k++) {
+        lamps.push({ site: site, lane: true, x: (k % 2 ? 1 : -1) * (W - 0.3), y: 0.1, z: z, ry: k % 2 ? Math.PI : 0 });
+      }
+      lamps.push({ site: site, lane: true, x: (k % 2 ? 1 : -1) * (W - 0.3), y: 0.1, z: Lp - 1.5, ry: k % 2 ? Math.PI : 0 });
+      for (let x = -58; x <= 58; x += 26) {
+        if (inSpans(nearSpans, x, 1.2) && Math.abs(x) > hw + 3.4) {
+          lamps.push({ site: site, x: x, y: 0.16, z: nearZ0 + 0.45, ry: Math.PI / 2 });
+        }
+        if (x + 13 < ROAD_HALF_LEN - 2 && inSpans(farSpans, x + 13, 1.2)) {
+          lamps.push({ site: site, x: x + 13, y: 0.16, z: farZ1 - 0.45, ry: -Math.PI / 2 });
+        }
+      }
+      for (let x = -62; x <= 62; x += 6.5) {
+        const a = x + (rndStreet() - 0.5) * 2.2, b = x + (rndStreet() - 0.5) * 2.2;
+        if (rndStreet() < 0.6 && inSpans(nearSpans, a, 1.4) && Math.abs(a) > hw + 3.2 && !nearStep(a, -58, 26, 2.8)) {
+          trees.push({ site: site, x: a, z: nearZ0 + 1.2, s: 0.78 + rndStreet() * 0.42, ry: rndStreet() * 6.28 });
+        }
+        if (rndStreet() < 0.6 && inSpans(farSpans, b, 1.4) && !nearStep(b, -45, 26, 2.8)) {
+          trees.push({ site: site, x: b, z: farZ1 - 1.2, s: 0.78 + rndStreet() * 0.42, ry: rndStreet() * 6.28 });
+        }
+      }
+
+      // -- bays, each with the vehicle that will stand in it when it is taken
+      const carKinds = CAR_KINDS[lane.width_label] || ANY_CAR;
+      site.bays = plan.bays.map(function (b) {
+        const pick = hash32('v' + lane.id + b.type + b.n);
+        const kinds = b.type === 'car' ? carKinds : BIKE_KINDS;
+        const bay = Object.assign({}, b, {
+          site: site, label: (b.type === 'car' ? 'C-' : 'B-') + String(b.n).padStart(2, '0'),
+          index: b.type === 'car' ? carBays++ : bikeBays++,
+          state: 'free', col: new THREE.Color(0, 0, 0), glow: 0, scale: -1,
+          phase: (hash32(lane.id + b.type + b.n) % 628) / 100,
+          vehicle: fleet.reserve(kinds[pick % kinds.length], pick >>> 8)
+        });
+        bay.world = site.toWorld(b.x, 0, b.z);
+        world.bays.push(bay);
+        return bay;
+      });
+
+      // -- floating road label (HTML)
+      const el = document.createElement('div');
+      el.className = 'road-label';
+      el.textContent = lane.main_road;
+      labelsEl.appendChild(el);
+      world.roadLabels.push({ el: el, site: site, pos: null });
+    });
+    // Put each road name at the end of its road that is clearest of lanes and
+    // of the other road names.
+    world.roadLabels.forEach(function (label, index) {
+      let best = null, bestGap = -1;
+      [-0.8, 0.8].forEach(function (end) {
+        const pos = label.site.toWorld(ROAD_HALF_LEN * end, 2, ROAD_Z);
+        let gap = Infinity;
+        world.sites.forEach(function (s) { gap = Math.min(gap, pos.distanceTo(s.center)); });
+        for (let i = 0; i < index; i++) gap = Math.min(gap, pos.distanceTo(world.roadLabels[i].pos) * 1.5);
+        if (gap > bestGap) { bestGap = gap; best = pos; }
+      });
+      label.pos = best;
+    });
+
+    // -- everything repeated is instanced: bays, the fleet, lamps, trees, light
+    initTraffic(fleet);
+    fleet.build(root);
+    const traffic = world.traffic;
+    const m = world.mesh = {
+      carPads: instanced(unitPad, padMat, carBays), bikePads: instanced(unitPad, padMat, bikeBays),
+      carGlow: instanced(unitPad, padGlowMat, carBays), bikeGlow: instanced(unitPad, padGlowMat, bikeBays),
+      kerbGlow: instanced(unitPad, kerbGlowMat, kerb.length),
+      posts: instanced(lampModel.geometry, kit.material, lamps.length),
+      cones: instanced(coneGeo, coneMat, lamps.length),
+      pools: instanced(unitPad, poolMat, lamps.length),
+      trees: instanced(treeModel.geometry, kit.material, trees.length),
+      trails: instanced(unitPad, trailMat, traffic.vehicles.length, true),
+      beams: instanced(unitPad, headMat, traffic.vehicles.length, true),
+      signals: instanced(unitPad, signalMat, traffic.signals.length)
+    };
+    Object.keys(m).forEach(function (key) { root.add(m[key]); });
+    m.carGlow.renderOrder = m.bikeGlow.renderOrder = m.pools.renderOrder = m.kerbGlow.renderOrder = 2;
+    m.cones.renderOrder = m.trails.renderOrder = m.beams.renderOrder = 3;
+
+    world.bays.forEach(function (bay) {
+      const pads = bay.type === 'car' ? m.carPads : m.bikePads;
+      const glow = bay.type === 'car' ? m.carGlow : m.bikeGlow;
+      pads.setMatrixAt(bay.index, localMatrix(bay.site, bay.x, 0.2, bay.z, bay.ry, bay.hx * 2, 1, bay.hz * 2));
+      glow.setMatrixAt(bay.index, localMatrix(bay.site, bay.x, 0.18, bay.z, bay.ry, bay.hx * 3.6, 1, bay.hz * 4.4));
+      pads.setColorAt(bay.index, COL.black);
+      glow.setColorAt(bay.index, COL.black);
+    });
+    const halo = new Float32Array(lamps.length * 3);
+    lamps.forEach(function (lamp, i) {
+      const reach = kit.LAMP_HEAD[0], top = lamp.y + kit.LAMP_HEAD[1];
+      const hx = lamp.x + Math.cos(lamp.ry) * reach, hz = lamp.z - Math.sin(lamp.ry) * reach;
+      m.posts.setMatrixAt(i, localMatrix(lamp.site, lamp.x, lamp.y, lamp.z, lamp.ry, 1, 1, 1));
+      // A phone keeps cones only on the lamps inside the lanes: the additive
+      // overdraw of sixty road cones is what a small GPU pays most for.
+      m.cones.setMatrixAt(i, isMobile && !lamp.lane ? HIDDEN : localMatrix(lamp.site, hx, top, hz, 0, 1, 1, 1));
+      m.pools.setMatrixAt(i, localMatrix(lamp.site, hx, lamp.y + 0.075, hz, 0, 11, 1, 11));
+      lamp.site.toWorld(hx, top - 0.06, hz).toArray(halo, i * 3);
+    });
+    const haloGeo = new THREE.BufferGeometry();
+    haloGeo.setAttribute('position', new THREE.BufferAttribute(halo, 3));
+    const halos = new THREE.Points(haloGeo, haloPointsMat);                 // the glow at every lamp head: one draw call
+    halos.frustumCulled = false;
+    halos.renderOrder = 4;
+    root.add(halos);
+    trees.forEach(function (tree, i) {
+      m.trees.setMatrixAt(i, localMatrix(tree.site, tree.x, 0.16, tree.z, tree.ry, tree.s, tree.s, tree.s));
+    });
+    kerb.forEach(function (car, i) {
+      fleet.place(car.handle, localMatrix(car.site, car.x, car.site.roadY, car.z, car.ry, 1, 1, 1));
+      m.kerbGlow.setMatrixAt(i, localMatrix(car.site, car.x, topY + 0.04, car.z, 0, 7.5, 1, 4.6));
+    });
+    traffic.signals.forEach(function (signal, i) {
+      m.signals.setMatrixAt(i, localMatrix(signal.site, signal.x, topY + 0.05, signal.z, 0, 0.42, 1, ROAD_HALF_W - 0.8));
+      m.signals.setColorAt(i, COL.tone.red);
+    });
+    traffic.vehicles.forEach(function (car, i) {
+      m.trails.setColorAt(i, COL.black);
+      m.beams.setColorAt(i, COL.black);
+    });
+
+    // -- the dark architectural city-block grid around the lanes
+    const rnd = rng(20240);
+    const cb = new Builder();
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    world.sites.forEach(function (s) {
+      minX = Math.min(minX, s.cx); maxX = Math.max(maxX, s.cx);
+      minZ = Math.min(minZ, s.cz); maxZ = Math.max(maxZ, s.cz);
+    });
+    if (!world.sites.length) { minX = maxX = minZ = maxZ = 0; }
+    const CELL = 15, MARGIN = 150;
+    for (let x = minX - MARGIN; x <= maxX + MARGIN; x += CELL) {
+      for (let z = minZ - MARGIN; z <= maxZ + MARGIN; z += CELL) {
+        const w = 8 + rnd() * 4.5, d = 8 + rnd() * 4.5, half = Math.max(w, d) / 2;
+        const jx = x + (rnd() - 0.5) * 2, jz = z + (rnd() - 0.5) * 2;
+        let h = 2.5 + rnd() * 7 + (rnd() < 0.08 ? 8 + rnd() * 10 : 0);
+        const shade = 0.75 + rnd() * 0.5, uvOffset = rnd();
+        let clear = true, nearest = Infinity;
+        for (let i = 0; i < world.sites.length && clear; i++) {
+          const s = world.sites[i];
+          const dx = jx - s.group.position.x, dz = jz - s.group.position.z;
+          const lx = dx * s.u.x + dz * s.u.z, lz = dx * s.n.x + dz * s.n.z;
+          if (Math.abs(lx) < s.W + 9 + half && lz > -1.5 - half && lz < s.Lp + 7 + half) clear = false;
+          if (Math.abs(lz - ROAD_Z) < ROAD_HALF_W + SIDEWALK + 1.4 + half && Math.abs(lx) < ROAD_HALF_LEN + half) clear = false;
+          nearest = Math.min(nearest, Math.hypot(jx - s.cx, jz - s.cz));
+        }
+        if (!clear) continue;
+        h *= clamp(nearest / 60, 0.35, 1);                          // lanes sit in a low bowl
+        building(cb, w, h, d, jx, jz, shade, uvOffset, -0.15);
+      }
+    }
+    root.add(new THREE.Mesh(cb.geometry(), facadeMat));       // the whole city is one mesh
+    batch.build(root);
+
+    // -- overall extent, for the overview camera and pan limits
+    const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+    world.bounds = { cx: cx, cz: cz, hx: (maxX - minX) / 2 + 50, hz: (maxZ - minZ) / 2 + 50 };
+    refreshStates(true);
+    stepTraffic(0, 0);
+    fleet.flush();
+  }
+
+  // ------------------------------------------------------------------ traffic
+  // Mixed vehicles on both carriageways of every main road. Each carriageway
+  // is a loop of length ROAD_LEN: `s` is how far along it a vehicle is. The
+  // kerb lane (lane 1) is blocked wherever vehicles are parked in it, so
+  // traffic has to slow, wait for a gap and merge into the inner lane (lane 0).
+  function initTraffic(fleet) {
+    const rnd = rng(9090), flows = [], vehicles = [], signals = [];
+    // About 48 vehicles on a desktop and 18 on a phone, shared out over the roads.
+    const roads = Math.max(1, world.sites.length);
+    world.sites.forEach(function (site, roadIndex) {
+      const perRoad = clamp(Math.floor(quality.traffic / roads) + (roadIndex < quality.traffic % roads ? 1 : 0), 2, 16);
+      [-1, 1].forEach(function (dir) {                               // -1 is the side next to the lane
+        const flow = { site: site, dir: dir, cars: [], blocks: site.blocks[dir], stops: [], fadeIn: 0, fadeOut: ROAD_LEN };
+        site.ends.forEach(function (end) {                           // keep out of a junction at the road's end
+          const centre = dir > 0 ? end.x + ROAD_HALF_LEN : ROAD_HALF_LEN - end.x;
+          if (centre < ROAD_LEN / 2) flow.fadeIn = Math.max(flow.fadeIn, centre + end.half + 0.5);
+          else flow.fadeOut = Math.min(flow.fadeOut, centre - end.half - 0.5);
+        });
+        flows.push(flow);
+        const count = dir < 0 ? Math.ceil(perRoad / 2) : Math.floor(perRoad / 2);
+        for (let i = 0; i < count; i++) {
+          const kind = TRAFFIC_MIX[Math.floor(rnd() * TRAFFIC_MIX.length)];
+          const handle = fleet.reserve(kind, Math.floor(rnd() * 8));
+          const small = kind === 'scooter' || kind === 'moto';
+          const car = {
+            flow: flow, handle: handle, small: small, len: handle.info.length, width: handle.info.trail,
+            s: (i + rnd() * 0.6) / count * ROAD_LEN, v: 0, v0: (small ? 9.5 : 7.8) + rnd() * 3.4, accel: 0,
+            lane: rnd() < 0.55 ? 1 : 0, lat: 0, home: 0, wait: false, offset: 0,
+            yaw: dir > 0 ? Math.PI / 2 : -Math.PI / 2, index: vehicles.length
+          };
+          if (blockAhead(flow, car.s - 8) < 16) car.lane = 0;        // never start inside a parked row
+          car.home = rnd() < 0.7 ? 1 : car.lane;
+          car.lat = car.lane;
+          car.offset = car.lane ? LANE_OUT : LANE_IN;
+          car.v = car.v0 * 0.8;
+          flow.cars.push(car);
+          vehicles.push(car);
+        }
+      });
+    });
+    world.crossings.forEach(function (cross) {
+      [['a', cross.a, cross.xa], ['b', cross.b, cross.xb]].forEach(function (entry) {
+        flows.forEach(function (flow) {
+          if (flow.site !== entry[1]) return;
+          const centre = flow.dir > 0 ? entry[2] + ROAD_HALF_LEN : ROAD_HALF_LEN - entry[2];
+          const stop = { s0: centre - cross.half, s1: centre + cross.half, cross: cross, who: entry[0] };
+          flow.stops.push(stop);
+          const line = stop.s0 - 0.7;
+          signals.push({
+            site: flow.site, x: flow.dir > 0 ? line - ROAD_HALF_LEN : ROAD_HALF_LEN - line,
+            z: ROAD_Z - flow.dir * ROAD_HALF_W / 2, cross: cross, who: entry[0]
+          });
+        });
+      });
+    });
+    world.traffic = { flows: flows, vehicles: vehicles, signals: signals };
+  }
+  // Distance from `s` to the next row of parked vehicles; 0 when alongside one.
+  function blockAhead(flow, s) {
+    s = ((s % ROAD_LEN) + ROAD_LEN) % ROAD_LEN;
+    let best = Infinity;
+    for (let i = 0; i < flow.blocks.length; i++) {
+      const b = flow.blocks[i];
+      if (s >= b[0] && s <= b[1]) return 0;
+      let d = b[0] - s;
+      if (d < 0) d += ROAD_LEN;
+      if (d < best) best = d;
+    }
+    return best;
+  }
+  function laneFree(cars, car, lane) {                 // is there room to move over into `lane`?
+    for (let i = 0; i < cars.length; i++) {
+      const other = cars[i];
+      if (other === car || (other.lane !== lane && Math.abs(other.lat - lane) > 0.6)) continue;
+      let d = other.s - car.s;
+      if (d > ROAD_LEN / 2) d -= ROAD_LEN; else if (d < -ROAD_LEN / 2) d += ROAD_LEN;
+      const room = (other.len + car.len) / 2;
+      if (d > -(room + 2.5 + other.v * 0.6) && d < room + 2 + car.v * 0.3) return false;
+    }
+    return true;
+  }
+  const TAIL = new THREE.Color().setRGB(1, 0.09, 0.15), HEADLIGHT = new THREE.Color().setRGB(1, 0.84, 0.58);
+  function stepTraffic(dt, time) {
+    const traffic = world.traffic;
+    if (!traffic) return;
+    const m = world.mesh, fleet = world.fleet;
+    for (let f = 0; f < traffic.flows.length; f++) {
+      const flow = traffic.flows[f], cars = flow.cars, site = flow.site, dir = flow.dir;
+      for (let c = 0; c < cars.length; c++) {
+        const car = cars[c], front = car.s + car.len / 2;
+        let gap = Infinity;                                          // clear road ahead of this vehicle
+        car.wait = false;
+        // parked rows in the kerb lane
+        const ahead = blockAhead(flow, front);
+        if (car.lane === 1) {
+          if (ahead < 26) {
+            if (laneFree(cars, car, 0)) car.lane = 0;                // merge into the inner lane
+            else { gap = ahead - 4; car.wait = true; }               // boxed in: slow down and wait for a gap
+          }
+        } else if (car.home === 1 && blockAhead(flow, car.s - car.len / 2 - 3) > car.len + 34 && laneFree(cars, car, 1)) {
+          car.lane = 1;                                              // past the bottleneck: back to the kerb lane
+        }
+        // the vehicle in front, and anyone waiting to merge
+        let vt = car.v0;
+        for (let o = 0; o < cars.length; o++) {
+          const other = cars[o];
+          if (other === car) continue;
+          let d = other.s - car.s;
+          if (d < 0) d += ROAD_LEN;
+          if (d > ROAD_LEN / 2) continue;                            // it is behind
+          if (other.lane === car.lane || Math.abs(other.lat - car.lat) < 0.7) {
+            gap = Math.min(gap, d - (other.len + car.len) / 2);
+          } else if (other.wait && car.lane === 0 && d > 3 && d < 16) {
+            vt = Math.min(vt, 2.2);                                  // yield: let it out
+          }
+        }
+        // signals where two main roads cross
+        for (let k = 0; k < flow.stops.length; k++) {
+          const stop = flow.stops[k];
+          if (signalFor(stop.cross, time) === stop.who) continue;
+          const d = stop.s0 - front;
+          if (d > 0 && d < 40 && d > car.v * car.v / 22 - 0.5) gap = Math.min(gap, d - 0.7);
+        }
+        if (Math.abs(car.lat - car.lane) > 0.05) vt *= 0.82;
+        if (gap < Infinity) vt = Math.min(vt, Math.max(0, (gap - 1.3) / 0.9));
+        const dv = clamp(vt - car.v, -11 * dt, 3.4 * dt);
+        car.accel = dt > 0 ? dv / dt : 0;
+        car.v = Math.max(0, car.v + dv);
+        car.s += car.v * dt;
+        if (car.s >= ROAD_LEN) car.s -= ROAD_LEN;
+        const shift = 0.85 * Math.min(1, car.v / 3) * dt;            // only a moving vehicle can change lane
+        car.lat += clamp(car.lane - car.lat, -shift, shift);
+
+        // -- place it
+        const e = car.lat * car.lat * (3 - 2 * car.lat);
+        const offset = lerp(LANE_IN, LANE_OUT, e);
+        const heading = Math.atan2(dir * Math.max(car.v * dt, 1e-5), -dir * (offset - car.offset));
+        car.yaw = lerp(car.yaw, heading, dt > 0 ? damp(dt, 9) : 1);
+        car.offset = offset;
+        const x = dir > 0 ? car.s - ROAD_HALF_LEN : ROAD_HALF_LEN - car.s, z = ROAD_Z - dir * offset;
+        const fade = smooth(flow.fadeIn, flow.fadeIn + 7, car.s)
+                   * (1 - smooth(flow.fadeOut - 7, flow.fadeOut, car.s));               // slip in and out at the ends
+        const hx = Math.sin(car.yaw), hz = Math.cos(car.yaw), i = car.index;
+        fleet.place(car.handle, localMatrix(site, x, site.roadY + 0.004, z, car.yaw, fade, fade, fade));
+        const trail = 1.6 + car.v * 0.95, back = car.len / 2 + trail / 2 - 0.15;
+        m.trails.setMatrixAt(i, localMatrix(site, x - hx * back, 0.14, z - hz * back, car.yaw, car.width * fade, 1, trail));
+        m.trails.setColorAt(i, tmpC.copy(TAIL).multiplyScalar(fade * (car.accel < -1.5 ? 1 : 0.62)));
+        const reach = car.small ? 5 : 7.5, fwd = car.len / 2 + reach / 2 - 0.2;
+        m.beams.setMatrixAt(i, localMatrix(site, x + hx * fwd, 0.13, z + hz * fwd, car.yaw,
+                                           (car.small ? 1.5 : 3.3) * fade, 1, reach));
+        m.beams.setColorAt(i, tmpC.copy(HEADLIGHT).multiplyScalar(fade * 0.5));
+      }
+    }
+    for (let i = 0; i < traffic.signals.length; i++) {
+      const signal = traffic.signals[i];
+      m.signals.setColorAt(i, signalFor(signal.cross, time) === signal.who ? COL.tone.green : COL.tone.red);
+    }
+    m.trails.instanceMatrix.needsUpdate = m.beams.instanceMatrix.needsUpdate = true;
+    if (m.trails.instanceColor) m.trails.instanceColor.needsUpdate = true;
+    if (m.beams.instanceColor) m.beams.instanceColor.needsUpdate = true;
+    if (m.signals.instanceColor) m.signals.instanceColor.needsUpdate = true;
+  }
+
+  // ------------------------------------------- turn-in path for the chosen lane
+  // A glowing line from the main road, round the parked row and into the lane
+  // mouth, then chevrons along the lane to the chosen bay.
+  const nav = { site: null, group: null, chevrons: null, len: 1, fade: 0 };
+  function clearNav() {
+    if (nav.group) {
+      nav.group.traverse(function (obj) { if (obj.geometry && !obj.geometry.userData.keep) obj.geometry.dispose(); });
+      if (nav.group.parent) nav.group.parent.remove(nav.group);
+    }
+    nav.site = nav.group = null;
+  }
+  function buildNav(site) {
+    clearNav();
+    const hw = site.hw, zi = ROAD_Z + LANE_IN, zo = ROAD_Z + LANE_OUT, edge = ROAD_Z + ROAD_HALF_W;
+    const curve = new THREE.CatmullRomCurve3([
+      [Math.min(ROAD_HALF_LEN - 6, hw + 46), zi], [hw + 31, zi], [hw + 20, zo], [hw + 9, zo],
+      [hw * 0.5 + 2.6, zo + 0.9], [0.5, edge + 0.7], [0, 1.2], [0, 6]
+    ].map(function (p) { return new THREE.Vector3(p[0], 0, p[1]); }), false, 'centripetal');
+    const length = curve.getLength(), group = new THREE.Group();
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 110, 0.3, 6, false), navTubeMat);
+    tube.scale.y = 0.25;
+    tube.position.y = 0.24;
+    tube.renderOrder = 5;
+    const N = 110, pos = [], uv = [], idx = [];
+    for (let i = 0; i <= N; i++) {
+      const p = curve.getPointAt(i / N), t = curve.getTangentAt(i / N);
+      pos.push(p.x + t.z * 1.3, 0, p.z - t.x * 1.3, p.x - t.z * 1.3, 0, p.z + t.x * 1.3);
+      uv.push(i / N, 0, i / N, 1);
+      if (i < N) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    const ribbonGeo = new THREE.BufferGeometry();
+    ribbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    ribbonGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    ribbonGeo.setIndex(idx);
+    const ribbon = new THREE.Mesh(ribbonGeo, navGlowMat);
+    ribbon.position.y = 0.2;
+    ribbon.renderOrder = 4;
+    const chevrons = new THREE.Mesh(unitPad, chevronMat);
+    chevrons.renderOrder = 5;
+    group.add(ribbon, tube, chevrons);
+    site.group.add(group);
+    pulseTex.repeat.set(length / 11, 1);
+    nav.site = site; nav.group = group; nav.chevrons = chevrons; nav.len = 0; nav.fade = 0;
+  }
+  function updateNav(dt) {
+    const st = app.state;
+    let want = rig.level >= 2 ? world.byId[rig.laneId] : null;
+    if (want && (want.blocked || want.lane[st.vehicle + '_capacity'] <= 0)) want = null;
+    if (want !== nav.site) { if (want) buildNav(want); else clearNav(); }
+    if (!nav.site) return;
+    const site = nav.site;
+    nav.fade = lerp(nav.fade, 1, damp(dt, 3));
+    navTubeMat.opacity = nav.fade;
+    navGlowMat.opacity = 0.42 * nav.fade;
+    chevronMat.opacity = 0.85 * nav.fade;
+    if (!reduced) {
+      pulseTex.offset.x -= dt * 0.45;
+      chevronTex.offset.y += dt * 1.1;
+    }
+    let end = site.Lp - 3;                               // chevrons run to the chosen bay, else down the lane
+    if (st.laneId === site.id && st.bay) {
+      for (let i = 0; i < site.bays.length; i++) if (site.bays[i].label === st.bay) end = Math.max(9, site.bays[i].z);
+    }
+    const len = Math.max(2, end - 7);
+    if (Math.abs(len - nav.len) > 0.01) {
+      nav.len = nav.len === 0 ? len : lerp(nav.len, len, damp(dt, 7));
+      const width = Math.min(2.2, site.hw * 1.1);
+      nav.chevrons.scale.set(width, 1, nav.len);
+      nav.chevrons.position.set(0, 0.18, 7 + nav.len / 2);
+      chevronTex.repeat.set(1, nav.len / (width * 1.05));
+    }
+  }
+
+  // ----------------------------------------------------- live data -> the scene
+  function vehicleTarget(bay) {
+    if (bay.state === 'taken') return 1;
+    return (bay.state === 'mine' && app.state.hold && app.state.hold.status === 'parked') ? 1 : 0;
+  }
+  function setVehicle(bay) {
+    const s = Math.max(0.0001, bay.scale);
+    world.fleet.place(bay.vehicle, localMatrix(bay.site, bay.x, 0.2, bay.z, bay.ry + bay.side * Math.PI / 2, s, s, s));
+  }
+  function refreshStates(instant) {
+    const vehicle = app.state.vehicle;
+    world.sites.forEach(function (site) {
+      const lane = app.lane(site.id);
+      if (!lane) return;
+      site.lane = lane;
+      const states = { car: app.bayStates(lane, 'car'), bike: app.bayStates(lane, 'bike') };
+      site.blocked = !!lane.is_blocked;
+      site.tone = lane[vehicle + '_capacity'] > 0 ? lane[vehicle + '_status'] : 'none';
+      site.barrier.visible = site.blocked;
+      drawSign(site);                               // the sign shows the live count
+      site.bays.forEach(function (bay) {
+        bay.state = states[bay.type][bay.label] || 'taken';
+        if (instant || bay.scale < 0) { bay.scale = vehicleTarget(bay); setVehicle(bay); }
+      });
+    });
+    hover.dirty = true;
+  }
+
+  const marker = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.55, 0.55, 9, 14, 1, true),
+    new THREE.MeshBasicMaterial({
+      map: beamTex, color: 0xFACC15, transparent: true, opacity: 0.85, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+    }));
+  marker.visible = false;
+  scene.add(marker);
+
+  function updateBays(dt, time) {
+    const st = app.state, vehicle = st.vehicle, m = world.mesh;
+    const kc = damp(dt, 10), ks = damp(dt, 8);
+    let focusBay = null;
+    for (let i = 0; i < world.bays.length; i++) {
+      const bay = world.bays[i], site = bay.site, compatible = bay.type === vehicle;
+      const selected = st.laneId === site.id && st.bay === bay.label;
+      let glow = 0;
+      if (selected || bay.state === 'mine') {
+        tmpC.copy(COL.gold).multiplyScalar(0.82 + 0.18 * Math.sin(time * 4 + bay.phase));
+        glow = 0.9;
+        focusBay = bay;
+      } else if (site.blocked) {
+        tmpC.copy(bay.state === 'taken' ? COL.taken : COL.blocked);
+      } else if (bay.state === 'free') {
+        if (compatible) {
+          tmpC.copy(COL.free).multiplyScalar(0.8 + 0.2 * Math.sin(time * 2.1 + bay.phase));
+          glow = 0.5;
+          if (hover.bay === bay) { tmpC.lerp(COL.hover, 0.65); glow = 1; }
+        } else {
+          tmpC.copy(COL.free).multiplyScalar(0.16);
+        }
+      } else if (bay.state === 'held') {
+        tmpC.copy(COL.held).multiplyScalar(compatible ? 0.8 : 0.3);
+        glow = compatible ? 0.25 : 0;
+      } else {
+        tmpC.copy(COL.taken);
+      }
+      bay.col.lerp(tmpC, kc);
+      bay.glow = lerp(bay.glow, glow, kc);
+      (bay.type === 'car' ? m.carPads : m.bikePads).setColorAt(bay.index, bay.col);
+      (bay.type === 'car' ? m.carGlow : m.bikeGlow).setColorAt(bay.index, tmpC2.copy(bay.col).multiplyScalar(bay.glow));
+
+      const target = vehicleTarget(bay);
+      if (bay.scale !== target) {                                  // vehicles ease in and out of bays
+        bay.scale = Math.abs(bay.scale - target) < 0.004 ? target : lerp(bay.scale, target, ks);
+        setVehicle(bay);
+      }
+    }
+    [m.carPads, m.bikePads, m.carGlow, m.bikeGlow].forEach(function (mesh) {
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    });
+    marker.visible = !!focusBay;
+    if (focusBay) {
+      marker.position.set(focusBay.world.x, 4.6, focusBay.world.z);
+      marker.material.opacity = 0.6 + 0.25 * Math.sin(time * 3);
+    }
+  }
+
+  function updateSites(dt, time) {
+    const vehicle = app.state.vehicle, aerial = rig.level === 1;
+    haloPointsMat.size = lerp(haloPointsMat.size, aerial ? 11 : (rig.level === 2 ? 5 : 6.5), damp(dt, 4));
+    // From the air the roads read as rivers of light; closer in, the real
+    // vehicles and their light trails take over.
+    streakMatA.opacity = streakMatB.opacity = lerp(streakMatA.opacity, aerial ? 0.55 : 0, damp(dt, 3));
+    roadHazeMat.opacity = lerp(roadHazeMat.opacity, aerial ? 0.3 : 0.1, damp(dt, 3));
+    world.sites.forEach(function (site) {
+      const focused = rig.level >= 2 && rig.laneId === site.id;
+      site.hover = lerp(site.hover, hover.lane === site ? 1 : 0, damp(dt, 12));
+      const usable = site.lane[vehicle + '_capacity'] > 0 && !site.blocked;
+      const base = usable ? 0.2 : 0.06;
+      site.slabMat.emissiveIntensity = lerp(site.slabMat.emissiveIntensity,
+        base + (focused ? 0.05 : 0) + site.hover * 0.34, damp(dt, 10));
+      site.flank = lerp(site.flank, (rig.level === 3 && focused) ? 1 : 0.1, damp(dt, 4.5));
+      site.flanks.scale.y = site.flank;
+      const tone = site.blocked ? COL.tone.red : COL.tone[site.tone];
+      site.beamMat.color.lerp(tone, damp(dt, 6));
+      const beamTarget = aerial ? 0.42 + site.hover * 0.4 : 0;
+      site.beam = lerp(site.beam, beamTarget, damp(dt, 6));
+      site.beamMat.opacity = site.beam;
+      const girth = aerial ? 2.2 : 0.8;
+      site.beamMesh.scale.x = site.beamMesh.scale.z = lerp(site.beamMesh.scale.x, girth, damp(dt, 5));
+      // the P sign and its diamond pad: hidden from the air, bobbing up close
+      const sign = site.sign, phase = site.id * 1.7;
+      sign.fade = lerp(sign.fade, aerial ? 0 : 1, damp(dt, 5));
+      sign.sprite.visible = site.diamond.visible = sign.fade > 0.02;
+      sign.sprite.material.opacity = sign.fade * (focused ? 1 : 0.82);
+      sign.sprite.position.y = 5.4 + (reduced ? 0 : Math.sin(time * 1.7 + phase) * 0.24);
+      if (!reduced) site.diamond.rotation.y += dt * 0.7;
+      site.diamond.material.color.lerp(tone, damp(dt, 6));
+      site.diamond.material.opacity = sign.fade * (0.55 + 0.25 * Math.sin(time * 2.6 + phase));
+    });
+  }
+
+  // ------------------------------------------------------------- camera rig
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.screenSpacePanning = false;
+  controls.rotateSpeed = 0.55;
+  controls.zoomSpeed = 0.9;
+
+  const rig = {
+    level: 1, laneId: null, tr: null, ready: false,
+    saved1: null, saved2: null,           // where the camera was before diving deeper
+    look: new THREE.Vector3(),             // what the camera is looking at right now
+    breath: new THREE.Vector3(),
+    eye: new THREE.Vector3(), yaw: 0, yawTo: 0, pitch: 0, pitchTo: 0, walk: 0, walkTo: 0
+  };
+
+  function halfFov() {
+    const v = rad(BASE_FOV / 2);
+    return { v: v, h: Math.atan(Math.tan(v) * camera.aspect) };
+  }
+  function orbitPose(target, dist, elevation, azimuth) {
+    const pos = new THREE.Vector3(
+      target.x + dist * Math.cos(elevation) * Math.sin(azimuth),
+      dist * Math.sin(elevation),
+      target.z + dist * Math.cos(elevation) * Math.cos(azimuth));
+    return { pos: pos, target: target.clone(), fov: BASE_FOV };
+  }
+  // How much of the canvas the top bar and the dock leave free, and how far
+  // the middle of that free band sits above the middle of the screen.
+  function freeScreen() {
+    const h = canvas.clientHeight || window.innerHeight;
+    const topPx = topEl.offsetTop + topEl.offsetHeight, dockPx = dockInner.offsetHeight + 14;
+    return { usable: clamp(1 - (topPx + dockPx) / h, 0.42, 1), shift: (dockPx - topPx) / 2 / h };
+  }
+  // Aim and distance that keep every given point on screen, clear of the
+  // top bar and the dock, for any window shape.
+  function fitPose(points, pad, elevation, azimuth, minDist, maxDist) {
+    const rx = Math.cos(azimuth), rz = -Math.sin(azimuth);          // screen-right, on the ground
+    const fx = -Math.sin(azimuth), fz = -Math.cos(azimuth);         // away from the camera
+    let x0 = Infinity, x1 = -Infinity, s0 = Infinity, s1 = -Infinity;
+    points.forEach(function (p) {
+      const x = p.x * rx + p.z * rz, depth = p.x * fx + p.z * fz;
+      x0 = Math.min(x0, x - pad); x1 = Math.max(x1, x + pad);
+      s0 = Math.min(s0, depth - pad); s1 = Math.max(s1, depth + pad);
+    });
+    if (!points.length) { x0 = s0 = -60; x1 = s1 = 60; }
+    // The top bar and the dock cover part of the canvas: fit into what is left.
+    const f = halfFov(), free = freeScreen();
+    const need = Math.max((x1 - x0) / 2 / Math.tan(f.h),
+                          (s1 - s0) / 2 * Math.sin(elevation) / Math.tan(f.v) / free.usable);
+    const dist = clamp(need, minDist, maxDist);
+    const lift = free.shift * 2.3 * dist * Math.tan(f.v) / Math.sin(elevation);
+    const mx = (x0 + x1) / 2, ms = (s0 + s1) / 2 - lift;
+    const pose = orbitPose(new THREE.Vector3(mx * rx + ms * fx, 0, mx * rz + ms * fz), dist, elevation, azimuth);
+    pose.dist = dist;
+    pose.need = need;
+    return pose;
+  }
+  // The overview looks from whichever side fits the lanes best in this window
+  // (a tall phone and a wide monitor want different angles).
+  let overviewDist = 320;
+  function overviewPose() {
+    const points = world.sites.map(function (s) { return s.center; });
+    let best = null;
+    [-22, 68, -112, 158].forEach(function (azimuth, index) {
+      const pose = fitPose(points, 30, rad(45), rad(azimuth), 140, 600);
+      if (!best || pose.need < best.need * (index === 0 ? 1 : 0.88)) best = pose;
+    });
+    overviewDist = best.dist;
+    return best;
+  }
+  function overviewDistance() { return overviewDist; }
+  function lanePose(site) {
+    const f = halfFov(), wide = camera.aspect >= 1;
+    const elevation = rad(wide ? 38 : 50);
+    const h = site.n.clone().multiplyScalar(wide ? -0.58 : -0.95).addScaledVector(site.u, wide ? 0.81 : 0.31).normalize();
+    // Size of the pocket as the camera sees it: across the screen and into it.
+    const across = Math.abs(site.n.x * h.z - site.n.z * h.x) * site.Lp + Math.abs(site.u.x * h.z - site.u.z * h.x) * 2 * site.W;
+    const into = Math.abs(site.n.dot(h)) * site.Lp + Math.abs(site.u.dot(h)) * 2 * site.W;
+    const free = freeScreen();
+    const dist = clamp(Math.max((across / 2 + 3) / Math.tan(f.h),
+                                (into / 2 + 3) * Math.sin(elevation) / Math.tan(f.v) / free.usable), 30, 140);
+    const lift = free.shift * 2.3 * dist * Math.tan(f.v) / Math.sin(elevation);
+    const target = site.center.clone().addScaledVector(h, lift);          // keeps the lane clear of the dock
+    const pos = target.clone().addScaledVector(h, Math.cos(elevation) * dist);
+    pos.y = Math.sin(elevation) * dist;
+    return { pos: pos, target: target, fov: BASE_FOV };
+  }
+  function areaPose(name) {
+    const sites = world.sites.filter(function (s) { return s.lane.area === name; });
+    if (!sites.length) return overviewPose();
+    return fitPose(sites.map(function (s) { return s.center; }), 34, rad(48), rad(-22), 70, 320);
+  }
+
+  function applyMode() {
+    if (rig.level === 1) {
+      controls.enabled = true; controls.enablePan = true;
+      controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+      controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
+      controls.minDistance = 55; controls.maxDistance = overviewDistance() * 1.45;
+      controls.minPolarAngle = 0.3; controls.maxPolarAngle = 1.12;
+    } else if (rig.level === 2) {
+      controls.enabled = true; controls.enablePan = false;
+      controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+      controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
+      controls.minDistance = 14; controls.maxDistance = 160;
+      controls.minPolarAngle = 0.2; controls.maxPolarAngle = 1.36;
+    } else {
+      controls.enabled = false;
+    }
+  }
+  function setNear(value) {
+    if (camera.near !== value) { camera.near = value; camera.updateProjectionMatrix(); }
+  }
+  function capture() {
+    return { pos: camera.position.clone().sub(rig.breath), target: controls.target.clone(), fov: BASE_FOV };
+  }
+
+  // Start a camera move. Either an orbit-style blend between two poses, or a
+  // flight along a spline (`curve`) for the street-level fly-through.
+  function transition(to, ms, opts) {
+    opts = opts || {};
+    camera.position.sub(rig.breath);
+    rig.breath.set(0, 0, 0);
+    const from = { pos: camera.position.clone(), target: rig.look.clone(), fov: camera.fov };
+    const tr = { t0: performance.now(), ms: reduced ? 1 : ms, from: from, to: to, curve: opts.curve || null, done: opts.done || null };
+    if (!tr.curve) {
+      tr.a = new THREE.Spherical().setFromVector3(from.pos.clone().sub(from.target));
+      tr.b = new THREE.Spherical().setFromVector3(to.pos.clone().sub(to.target));
+      let d = tr.b.theta - tr.a.theta;                              // turn the short way round
+      d = ((d + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+      tr.b.theta = tr.a.theta + d;
+    }
+    rig.tr = tr;
+    controls.enabled = false;
+  }
+  const tmpSph = new THREE.Spherical(), tmpOff = new THREE.Vector3();
+  function stepTransition(now) {
+    const tr = rig.tr;
+    const k = clamp((now - tr.t0) / tr.ms, 0, 1), e = EASE(k);
+    if (tr.curve) {
+      tr.curve.getPointAt(e, camera.position);
+      rig.look.lerpVectors(tr.from.target, tr.to.target, smooth(0.08, 0.9, e));
+    } else {
+      rig.look.lerpVectors(tr.from.target, tr.to.target, e);
+      tmpSph.set(lerp(tr.a.radius, tr.b.radius, e), lerp(tr.a.phi, tr.b.phi, e), lerp(tr.a.theta, tr.b.theta, e));
+      camera.position.copy(rig.look).add(tmpOff.setFromSpherical(tmpSph));
+    }
+    camera.lookAt(rig.look);
+    const fov = lerp(tr.from.fov, tr.to.fov, e);
+    if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    if (k >= 1) {
+      rig.tr = null;
+      if (rig.level === 3) {
+        enterStreet(tr.to);
+      } else {
+        setNear(1);
+        controls.target.copy(tr.to.target);
+        applyMode();
+        controls.update();
+        if (rig.level === 1) rig.ready = true;      // from now on, remember where the user left the overview
+      }
+      if (tr.done) tr.done();
+    }
+  }
+
+  function streetPose(site) {
+    return { pos: site.toWorld(0, 1.4, 1.6), target: site.toWorld(0, 1.25, site.Lp), fov: STREET_FOV };
+  }
+  function enterStreet(pose) {
+    const dir = pose.target.clone().sub(pose.pos).normalize();
+    rig.eye.copy(pose.pos);
+    rig.yaw = rig.yawTo = Math.atan2(-dir.x, -dir.z);
+    rig.pitch = rig.pitchTo = Math.asin(clamp(dir.y, -1, 1));
+    rig.walk = rig.walkTo = 0;
+    controls.enabled = false;
+  }
+
+  function go(level, laneId) {
+    let site = laneId != null ? world.byId[laneId] : null;
+    if (level >= 2 && !site) { level = 1; laneId = null; }
+    const prevLevel = rig.level, prevLane = rig.laneId;
+    if (!rig.tr) {
+      if (prevLevel === 1 && rig.ready) rig.saved1 = capture();
+      if (prevLevel === 2) { rig.saved2 = capture(); rig.saved2.laneId = prevLane; }
+    }
+    const saved2 = (rig.saved2 && rig.saved2.laneId === laneId) ? rig.saved2 : null;
+    rig.level = level;
+    rig.laneId = laneId;
+    hover.dirty = true;
+    if (level === 1) {
+      setNear(1);
+      transition(rig.saved1 || overviewPose(), 900);
+    } else if (level === 2) {
+      if (prevLevel === 3 && prevLane === laneId) {
+        // Reverse the fly-through: back out of the lane mouth, up to the lane view.
+        const to = saved2 || lanePose(site);
+        const curve = new THREE.CatmullRomCurve3([
+          camera.position.clone(), site.toWorld(2.6, 1.9, ROAD_Z + LANE_OUT + 0.6), site.toWorld(17, 6, ROAD_Z + LANE_OUT), to.pos.clone()
+        ], false, 'centripetal');
+        transition(to, 800, { curve: curve });
+      } else {
+        setNear(1);
+        transition(lanePose(site), 900);
+      }
+    } else {
+      // Level 3: sweep down onto the main road, turn left into the lane mouth
+      // (India drives on the left) and stop at driver eye level (1.4 m).
+      if (!saved2) { rig.saved2 = lanePose(site); rig.saved2.laneId = laneId; }
+      setNear(0.2);
+      const to = streetPose(site);
+      const curve = new THREE.CatmullRomCurve3([
+        camera.position.clone(), site.toWorld(20, 3.4, ROAD_Z + LANE_OUT), site.toWorld(2.6, 1.8, ROAD_Z + LANE_OUT + 0.6), to.pos.clone()
+      ], false, 'centripetal');
+      transition(to, 800, { curve: curve });
+    }
+  }
+
+  function updateCamera(now, dt, time) {
+    if (rig.tr) { stepTransition(now); return; }
+    if (rig.level === 3) {
+      const site = world.byId[rig.laneId];
+      rig.yaw = lerp(rig.yaw, rig.yawTo, damp(dt, 12));
+      rig.pitch = lerp(rig.pitch, rig.pitchTo, damp(dt, 12));
+      rig.walk = lerp(rig.walk, rig.walkTo, damp(dt, 6));
+      camera.position.copy(rig.eye);
+      if (site) camera.position.addScaledVector(site.n, rig.walk);
+      camera.rotation.set(rig.pitch, rig.yaw, 0, 'YXZ');
+      camera.getWorldDirection(rig.look).multiplyScalar(20).add(camera.position);
+      return;
+    }
+    camera.position.sub(rig.breath);
+    controls.update();
+    if (rig.level === 1) {
+      const b = world.bounds, t = controls.target;
+      const cx = clamp(t.x, b.cx - b.hx, b.cx + b.hx), cz = clamp(t.z, b.cz - b.hz, b.cz + b.hz);
+      camera.position.x += cx - t.x; camera.position.z += cz - t.z;
+      t.x = cx; t.z = cz;
+      // subtle ambient "breathing" of the aerial camera
+      if (reduced) rig.breath.set(0, 0, 0);
+      else rig.breath.set(Math.sin(time * 0.31) * 1.4, Math.sin(time * 0.23) * 0.9, Math.cos(time * 0.27) * 1.4);
+    } else {
+      rig.breath.set(0, 0, 0);
+    }
+    camera.position.add(rig.breath);
+    rig.look.copy(controls.target);
+  }
+
+  // ------------------------------------------------- pointer, hover, picking
+  const raycaster = new THREE.Raycaster();
+  const pointer = { x: 0, y: 0, nx: 0, ny: 0, inside: false, touch: false, down: null, dragging: false };
+  const hover = { lane: null, bay: null, road: null, key: '', dirty: true };
+  const localRay = new THREE.Ray(), hit = new THREE.Vector3();
+  const padPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.2);
+
+  function setPointer(event) {
+    const rect = canvas.getBoundingClientRect();
+    pointer.x = event.clientX; pointer.y = event.clientY;
+    pointer.nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.ny = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    pointer.touch = event.pointerType === 'touch';
+    pointer.inside = true;
+    hover.dirty = true;
+  }
+  function pickLane(ray, box) {
+    let best = null, bestDist = Infinity;
+    world.sites.forEach(function (site) {
+      localRay.copy(ray).applyMatrix4(site.inverse);
+      if (localRay.intersectBox(box ? site[box] : site.box, hit)) {
+        const d = hit.distanceTo(localRay.origin);
+        if (d < bestDist) { bestDist = d; best = site; }
+      }
+    });
+    return best;
+  }
+  function pickBay(ray, site) {
+    localRay.copy(ray).applyMatrix4(site.inverse);
+    if (!localRay.intersectPlane(padPlane, hit)) return null;
+    for (let i = 0; i < site.bays.length; i++) {
+      const b = site.bays[i], dx = hit.x - b.x, dz = hit.z - b.z;
+      const c = Math.cos(b.ry), s = Math.sin(b.ry);
+      if (Math.abs(dx * c - dz * s) <= b.hx + 0.1 && Math.abs(dx * s + dz * c) <= b.hz + 0.1) return b;
+    }
+    return null;
+  }
+  function pick() {
+    const out = { lane: null, bay: null, road: null };
+    if (rig.tr || rig.level === 3) return out;
+    raycaster.setFromCamera(new THREE.Vector2(pointer.nx, pointer.ny), camera);
+    const ray = raycaster.ray;
+    if (rig.level === 2) {
+      const site = world.byId[rig.laneId];
+      if (site) out.bay = pickBay(ray, site);
+      out.lane = out.bay ? site : pickLane(ray);
+    } else {
+      out.lane = pickLane(ray);
+      if (!out.lane) { const roadSite = pickLane(ray, 'roadBox'); if (roadSite) out.road = roadSite.lane.main_road; }
+    }
+    return out;
+  }
+  function updateHover() {
+    if (!hover.dirty) return;
+    hover.dirty = false;
+    const found = (pointer.inside && !pointer.touch && !pointer.dragging) ? pick() : { lane: null, bay: null, road: null };
+    if (hover.lane && hover.lane !== found.lane) {
+      const old = document.getElementById('lbl-' + hover.lane.id);
+      if (old) old.classList.remove('hot');
+    }
+    hover.lane = found.lane; hover.bay = found.bay; hover.road = found.road;
+    if (hover.lane) {
+      const el = document.getElementById('lbl-' + hover.lane.id);
+      if (el) el.classList.add('hot');
+    }
+    const clickable = !!found.bay || (!!found.lane && !(rig.level === 2 && found.lane.id === rig.laneId));
+    canvas.style.cursor = clickable ? 'pointer' : (rig.level === 3 ? 'grab' : '');
+    hover.key = found.lane ? 'lane:' + found.lane.id + ':' + (found.bay ? found.bay.label : '')
+      : (found.road ? 'road:' + found.road : '');
+  }
+
+  canvas.addEventListener('pointerdown', function (event) {
+    setPointer(event);
+    pointer.down = { x: event.clientX, y: event.clientY, t: performance.now() };
+    pointer.dragging = false;
+  });
+  canvas.addEventListener('pointermove', function (event) {
+    const px = pointer.x, py = pointer.y;
+    setPointer(event);
+    if (!pointer.down) return;
+    if (Math.hypot(event.clientX - pointer.down.x, event.clientY - pointer.down.y) > 6) pointer.dragging = true;
+    if (rig.level === 3 && !rig.tr) {                              // drag to look around, 360 degrees
+      rig.yawTo += (event.clientX - px) * 0.0046;
+      rig.pitchTo = clamp(rig.pitchTo + (event.clientY - py) * 0.003, -0.35, 0.3);
+    }
+  });
+  function endPointer(event) {
+    const down = pointer.down;
+    pointer.down = null;
+    const wasDrag = pointer.dragging;
+    pointer.dragging = false;
+    hover.dirty = true;
+    if (!down || wasDrag || performance.now() - down.t > 600 || event.type !== 'pointerup') return;
+    setPointer(event);
+    const found = pick();
+    if (found.bay) app.onBayClick(found.bay.site.id, found.bay.label);
+    else if (found.lane && !(rig.level === 2 && found.lane.id === rig.laneId)) app.onLaneClick(found.lane.id);
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('pointerleave', function () { pointer.inside = false; hover.dirty = true; });
+  canvas.addEventListener('wheel', function (event) {
+    if (rig.level !== 3 || rig.tr) return;
+    const site = world.byId[rig.laneId];
+    event.preventDefault();
+    if (site) rig.walkTo = clamp(rig.walkTo - event.deltaY * 0.012, 0, Math.max(0, site.Lp - 6));
+  }, { passive: false });
+  // A phone can take the GPU away at any time (another app, memory pressure).
+  // Stop drawing, let the page fall back to the Lite List, and pick up again
+  // if the browser hands the context back.
+  let running = true, contextLost = false, rafId = 0;
+  canvas.addEventListener('webglcontextlost', function (event) {
+    event.preventDefault();                    // without this the context is never restored
+    contextLost = true;
+    stats.contextLost = true;
+    app.sceneLost();
+  });
+  canvas.addEventListener('webglcontextrestored', function () {
+    contextLost = false;
+    stats.contextLost = false;
+    app.sceneRestored();
+    wake();
+  });
+
+  // ----------------------------------------- HTML overlays: labels and tooltip
+  const proj = new THREE.Vector3();
+  // Where a label goes on screen (its bottom-centre), or null when its anchor
+  // is out of view. The whole label is kept inside the left and right edges.
+  function spot(el, pos, w, h) {
+    proj.copy(pos).project(camera);
+    if (proj.z > 1 || proj.z < -1 || Math.abs(proj.x) > 1.15 || Math.abs(proj.y) > 1.15) {
+      el.style.visibility = 'hidden';
+      return null;
+    }
+    el.style.visibility = 'visible';
+    if (el._v !== app.state.version) {
+      el._v = app.state.version; el._half = el.offsetWidth / 2 + 6; el._height = el.offsetHeight;
+    }
+    const x = w > 2 * el._half ? clamp((proj.x * 0.5 + 0.5) * w, el._half, w - el._half) : w / 2;
+    return { el: el, x: x, y: (-proj.y * 0.5 + 0.5) * h, half: el._half, height: el._height };
+  }
+  function moveTo(s) {
+    s.el.style.transform = 'translate(' + s.x.toFixed(1) + 'px,' + s.y.toFixed(1) + 'px) translate(-50%,-100%)';
+  }
+  // The band of the screen that the top bar and the dock leave free.
+  const band = { top: 0, bottom: 0, version: -1, age: 0 };
+  function freeBand(h) {
+    if (band.version === app.state.version && ++band.age < 20) return band;
+    band.version = app.state.version; band.age = 0;
+    band.top = topEl.offsetTop + topEl.offsetHeight + 6;
+    band.bottom = Math.min(h, dockInner.parentNode.getBoundingClientRect().top) - 6;
+    return band;
+  }
+  // Lane pills never sit on top of each other, under the top bar or behind
+  // the dock - on a phone several lanes project to almost the same place.
+  function arrange(spots, h) {
+    const free = freeBand(h);
+    spots.sort(function (a, b) { return a.y - b.y; });
+    for (let i = 1; i < spots.length; i++) {
+      const s = spots[i];
+      for (let pass = 0; pass < spots.length; pass++) {
+        let moved = false;
+        for (let j = 0; j < i; j++) {
+          const o = spots[j];
+          if (Math.abs(s.x - o.x) < s.half + o.half - 4 && Math.abs(s.y - o.y) < s.height + 4) {
+            s.y = o.y + s.height + 4;
+            moved = true;
+          }
+        }
+        if (!moved) break;
+      }
+    }
+    if (!spots.length) return;
+    const lowest = spots[spots.length - 1].y;
+    const lift = Math.max(0, lowest - free.bottom);                 // slide the stack up, off the dock
+    spots.forEach(function (s) { s.y = Math.max(free.top + s.height, s.y - lift); });
+  }
+  let labelsOff = null;
+  function placeLabels() {
+    const off = rig.level !== 1;
+    if (off !== labelsOff) { labelsOff = off; labelsEl.classList.toggle('off', off); }
+    if (off && !rig.tr) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight, spots = [];
+    world.sites.forEach(function (site) {
+      const el = document.getElementById('lbl-' + site.id);
+      const s = el && spot(el, site.labelPos, w, h);
+      if (s) spots.push(s);
+    });
+    arrange(spots, h);
+    spots.forEach(moveTo);
+    if (narrow) return;                         // road names are hidden on a phone: too crowded
+    world.roadLabels.forEach(function (r) {
+      const s = spot(r.el, r.pos, w, h);
+      if (s) moveTo(s);
+    });
+  }
+
+  const tipEl = document.getElementById('tooltip');
+  const bottomDock = document.getElementById('dock');
+  const tip = { x: 0, y: 0, shown: false, key: '' };
+  function updateTooltip(dt) {
+    if (!hover.key) {
+      if (tip.shown) { tip.shown = false; tipEl.classList.remove('show'); }
+      return;
+    }
+    const key = hover.key + '|' + app.state.version;
+    if (key !== tip.key) {
+      tip.key = key;
+      tipEl.innerHTML = hover.road ? app.tooltipHTML('road', hover.road)
+        : app.tooltipHTML('lane', hover.lane.id, hover.bay ? hover.bay.label : null);
+    }
+    const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+    // The tooltip must never sit on, or slide behind, the bottom dock.
+    const dockRect = bottomDock ? bottomDock.getBoundingClientRect() : null;
+    const dockTop = dockRect && dockRect.height > 0 ? dockRect.top : window.innerHeight;
+    const floor = Math.min(window.innerHeight, dockTop) - 8;
+    let tx = pointer.x + 18, ty = pointer.y + 20;
+    if (tx + tw > window.innerWidth - 8) tx = pointer.x - tw - 14;
+    if (ty + th > floor) ty = pointer.y - th - 14;                  // flip above the cursor
+    ty = Math.max(8, Math.min(ty, floor - th));
+    if (!tip.shown) {
+      tip.shown = true; tip.x = tx; tip.y = ty;
+      tipEl.classList.add('show');
+    } else {                                                        // "magnetic": eases after the cursor
+      const k = reduced ? 1 : damp(dt, 16);
+      tip.x = lerp(tip.x, tx, k); tip.y = lerp(tip.y, ty, k);
+    }
+    tip.y = Math.max(8, Math.min(tip.y, floor - th));              // also while it is easing
+    tipEl.style.transform = 'translate3d(' + tip.x.toFixed(1) + 'px,' + tip.y.toFixed(1) + 'px,0)';
+  }
+
+  // -------------------------------------------------------------- resize, fps
+  function resize() {
+    const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
+    narrow = window.innerWidth < 640;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    if (!world.bounds) return;
+    const pose = overviewPose();                                 // refresh the fitted distance
+    if (Math.abs(camera.aspect - fittedAspect) < 0.04) return;
+    // The window changed shape (phone rotated, pane resized): frame things again.
+    const first = fittedAspect === 0;
+    fittedAspect = camera.aspect;
+    rig.saved1 = rig.saved2 = null;
+    if (first) return;
+    if (rig.level === 1) transition(pose, 700);
+    else if (rig.level === 2 && world.byId[rig.laneId]) transition(lanePose(world.byId[rig.laneId]), 700);
+  }
+  let fittedAspect = 0;
+  window.addEventListener('resize', resize);
+
+  const stats = {
+    fps: 0, frames: 0, calls: 0, pixelRatio: pixelRatio, tier: quality.tier, mobile: isMobile,
+    antialias: renderer.getContextAttributes().antialias, contextLost: false
+  };
+  // The last resort before giving up on 3D: drop every purely decorative
+  // light effect and render at the screen's own resolution or below.
+  const DECOR = [coneMat, headMat, roadHazeMat, haloMat, streakMatA, streakMatB, kerbGlowMat];
+  function downshift() {
+    if (quality.tier === 'low') return false;
+    quality.tier = stats.tier = 'low';
+    DECOR.forEach(function (material) { material.visible = false; });
+    pixelRatio = Math.min(pixelRatio, 1);
+    renderer.setPixelRatio(pixelRatio);
+    stats.pixelRatio = pixelRatio;
+    return true;
+  }
+  let fpsFrames = 0, fpsTime = 0, slowSeconds = 0, crawlSeconds = 0;
+  function measure(elapsed) {
+    stats.frames++;
+    // A gap of about a second means the browser paused or throttled a hidden
+    // page, not that the GPU is slow: start counting again.
+    if (elapsed > 0.9 || document.hidden) { fpsFrames = 0; fpsTime = 0; slowSeconds = 0; crawlSeconds = 0; return; }
+    fpsFrames++; fpsTime += elapsed;
+    if (fpsTime < 1) return;
+    stats.fps = Math.round(fpsFrames / fpsTime);
+    stats.calls = renderer.info.render.calls;
+    // Hold 60 fps on weak GPUs by trading resolution, never by dropping frames.
+    slowSeconds = stats.fps < 50 ? slowSeconds + 1 : 0;
+    if (slowSeconds >= 3 && pixelRatio > 0.75) {
+      pixelRatio = Math.max(0.75, pixelRatio - 0.25);
+      renderer.setPixelRatio(pixelRatio);
+      stats.pixelRatio = pixelRatio;
+      slowSeconds = 0;
+    }
+    // Watchdog: under 22 fps for 4 seconds in a row. First drop to the low
+    // tier; if that was not enough, offer the Lite List with one tap.
+    crawlSeconds = stats.fps < 22 ? crawlSeconds + 1 : 0;
+    if (crawlSeconds >= 4) {
+      crawlSeconds = 0;
+      if (!downshift()) app.sceneSlow();
+    }
+    fpsFrames = 0; fpsTime = 0;
+  }
+
+  // ------------------------------------------------------------- frame loop
+  let last = performance.now(), time = 0, firstFrame = true;
+  function frame(now) {
+    rafId = 0;
+    if (!running || contextLost) return;        // paused: Lite List showing, or the GPU went away
+    rafId = requestAnimationFrame(frame);
+    const elapsed = (now - last) / 1000;                         // real time, for the fps meter
+    const dt = Math.min(0.05, Math.max(0.0001, elapsed));
+    last = now;
+    time += dt;
+    updateCamera(now, dt, time);
+    updateHover();
+    updateBays(dt, time);
+    updateSites(dt, time);
+    stepTraffic(reduced ? 0 : dt, time);
+    updateNav(dt);
+    world.fleet.flush();
+    // main-road traffic: slow, stop-and-go streaks of tail lights and headlamps
+    const crawl = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(time * 0.55), 2);
+    streakA.offset.x -= dt * 0.03 * crawl;
+    streakB.offset.x += dt * 0.022 * (1.35 - crawl);
+    const fogTarget = rig.level === 1 ? 0.56 / overviewDistance() : (rig.level === 2 ? 0.0042 : 0.012);
+    scene.fog.density = lerp(scene.fog.density, fogTarget, damp(dt, 3));
+    placeLabels();
+    updateTooltip(dt);
+    renderer.render(scene, camera);
+    measure(elapsed);
+    if (firstFrame) { firstFrame = false; app.sceneReady(); }
+  }
+
+  // Start drawing again after a pause, without a time jump.
+  function wake() {
+    if (!running || contextLost || rafId) return;
+    last = performance.now();
+    resize();
+    rafId = requestAnimationFrame(frame);
+  }
+
+  // ------------------------------------------------------------------- start
+  buildWorld(app.lanes());
+  resize();
+  const start = overviewPose();
+  const intro = orbitPose(start.target, start.dist * 1.5, rad(62), rad(-4));
+  camera.position.copy(intro.pos);
+  rig.look.copy(intro.target);
+  controls.target.copy(intro.target);
+  camera.lookAt(rig.look);
+  applyMode();
+
+  app.attachScene({
+    // Called after every data refresh and every UI change. Bay colours and
+    // vehicles follow the data; the camera only moves when the level changes.
+    sync: function () {
+      const lanes = app.lanes();
+      if (signatureOf(lanes) !== world.signature) {
+        buildWorld(lanes);                                           // NMC registered or changed a lane
+        if (rig.laneId != null && !world.byId[rig.laneId]) { rig.level = 1; rig.laneId = null; }
+      } else {
+        refreshStates(false);
+      }
+      const st = app.state;
+      if (st.level !== rig.level || st.laneId !== rig.laneId) go(st.level, st.laneId);
+    },
+    frameArea: function (name) { if (rig.level === 1) transition(areaPose(name), 900); },
+    // The page pauses the scene while the Lite List is showing: no frames, no battery.
+    setActive: function (on) { running = !!on; wake(); },
+    stats: stats
+  });
+  if (rig.level === 1 && !rig.tr) transition(start, 1500);          // opening descent over the city
+  window.__gp3d = {
+    stats: stats, rig: rig, world: world, camera: camera, renderer: renderer, hover: hover,
+    quality: quality, downshift: downshift
+  };
+  wake();                                  // starts the frame loop, unless the page already paused the scene
+}
+{% endraw %}
+</script>

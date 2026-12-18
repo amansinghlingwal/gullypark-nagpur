@@ -1,0 +1,775 @@
+{% extends "base.html" %}
+{% block title %}NMC &amp; Traffic Police Dashboard - GullyPark Nagpur{% endblock %}
+
+{% block head %}
+<style>
+  /* KPI cards: a thin lit edge along the top, glow fading into the card */
+  .kpi { position: relative; overflow: hidden; padding: 1.15rem 1.1rem 1rem; --tone: var(--emerald); --glow: rgba(16, 185, 129, 0.2); }
+  .kpi::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--tone) 28%, var(--tone) 72%, transparent); }
+  .kpi::after { content: ""; position: absolute; left: 8%; right: 8%; top: -2.6rem; height: 4.6rem; background: radial-gradient(closest-side, var(--glow), transparent); pointer-events: none; }
+  .kpi.gold { --tone: var(--gold); --glow: rgba(250, 204, 21, 0.16); }
+  .kpi.warn { --tone: var(--amber); --glow: rgba(245, 158, 11, 0.2); }
+  .kpi.bad { --tone: var(--crimson); --glow: rgba(244, 63, 94, 0.22); }
+  .kpi .val { font-size: 2.9rem; font-weight: 900; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .kpi .unit { font-size: 1rem; font-weight: 700; color: var(--muted); letter-spacing: 0; }
+  .kpi .cap { font-size: 0.78rem; font-weight: 700; line-height: 1.3; color: var(--muted); }
+  .kpi .sub { margin-top: 0.55rem; font-size: 0.78rem; line-height: 1.45; color: var(--muted); }
+
+  .card-head { padding: 0.85rem 1rem; border-bottom: 1px solid var(--line); }
+  .card-head h2 { font-size: 1rem; font-weight: 800; }
+  .card-head p { margin-top: 0.2rem; font-size: 0.78rem; line-height: 1.5; color: var(--muted); }
+
+  /* Tables: translucent rows on the glass */
+  .gp-table { width: 100%; text-align: left; font-size: 0.875rem; border-collapse: collapse; }
+  .gp-table thead th { padding: 0.6rem 0.75rem; font-size: 0.75rem; font-weight: 700; color: var(--muted); background: rgba(255, 255, 255, 0.035); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .gp-table tbody tr { background: rgba(255, 255, 255, 0.015); border-bottom: 1px solid rgba(255, 255, 255, 0.06); transition: background 0.15s; }
+  .gp-table tbody tr:last-child { border-bottom: 0; }
+  .gp-table tbody tr:hover { background: rgba(255, 255, 255, 0.055); }
+  .gp-table td { padding: 0.7rem 0.75rem; vertical-align: middle; }
+  .gp-table .first { padding-left: 1rem; }
+  .gp-table td.lane-cell { min-width: 13rem; }
+  .gp-table td .gp-pill.wrap { min-width: 11.5rem; max-width: 17rem; letter-spacing: 0.03em; }
+  .gp-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .meter { height: 0.5rem; overflow: hidden; border-radius: 999px; background: rgba(255, 255, 255, 0.1); }
+  .meter > div { height: 100%; border-radius: 999px; transition: width 0.7s var(--ease); }
+
+  /* Corridor impact chart: paired bars on one 0-100% axis */
+  #impact { --kerb: #D97706; --lane: #10B981; }
+  .impact-legend { display: flex; flex-wrap: wrap; gap: 0.35rem 1.25rem; font-size: 0.8rem; font-weight: 600; }
+  .impact-legend i { display: inline-block; width: 0.8rem; height: 0.8rem; margin-right: 0.45rem; border-radius: 2px; vertical-align: -1px; }
+  .impact-row { display: grid; grid-template-columns: minmax(9rem, 15rem) minmax(0, 1fr); gap: 0.3rem 1.1rem; align-items: center; padding: 0.6rem 0.5rem; border-radius: 0.6rem; }
+  #impact-rows .impact-row:hover, #impact-rows .impact-row:focus-visible { background: rgba(255, 255, 255, 0.045); }
+  .impact-row .road { font-weight: 800; line-height: 1.25; }
+  .impact-row .lane-name { font-size: 0.75rem; color: var(--muted); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .impact-plot { padding-right: 3.4rem; }
+  .impact-track { position: relative; display: grid; gap: 3px; background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.09) 0 1px, transparent 1px var(--seg, 25%)); box-shadow: 1px 0 0 rgba(255, 255, 255, 0.09); }
+  .bar-line { position: relative; height: 18px; }
+  .bar { position: absolute; left: 0; top: 0; bottom: 0; min-width: 2px; border-radius: 0 4px 4px 0; transition: width 0.8s var(--ease); }
+  .bar.kerb { background: var(--kerb); }
+  .bar.lane { background: var(--lane); }
+  .bar-val { position: absolute; top: 50%; margin-left: 0.45rem; transform: translateY(-50%); font-size: 0.82rem; font-weight: 800; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; transition: left 0.8s var(--ease); }
+  .bar-empty { position: absolute; inset: 0; display: flex; align-items: center; padding-left: 0.5rem; border: 1px dashed rgba(255, 255, 255, 0.24); border-left: 0; border-radius: 0 4px 4px 0; font-size: 0.72rem; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; }
+  .impact-ref { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1.5px dashed var(--muted); pointer-events: none; }
+  .impact-axis { position: relative; height: 1.3rem; margin-top: 0.15rem; font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .impact-axis span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+  .impact-axis span:first-child { transform: none; }
+  #impact-tip { position: fixed; z-index: 60; max-width: 19rem; padding: 0.65rem 0.8rem; border-radius: 0.7rem; pointer-events: none; font-size: 0.8rem; background: rgba(13, 17, 24, 0.97); border: 1px solid var(--line-strong); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6); }
+  #impact-tip[hidden] { display: none; }
+  #impact-tip .t-head { font-weight: 800; margin-bottom: 0.3rem; }
+  #impact-tip .t-row { display: flex; align-items: baseline; gap: 0.45rem; margin-top: 0.15rem; }
+  #impact-tip .t-key { flex: none; width: 0.9rem; height: 3px; border-radius: 2px; align-self: center; }
+  #impact-tip .t-val { font-weight: 800; font-variant-numeric: tabular-nums; }
+  #impact-tip .t-note { color: var(--muted); }
+  @media (max-width: 639px) {
+    .impact-row { grid-template-columns: minmax(0, 1fr); }
+    .impact-axis-row .lane-name { display: none; }
+  }
+
+  .phase { border: 1px solid var(--line-strong); border-radius: 0.85rem; padding: 0.85rem; background: rgba(255, 255, 255, 0.03); }
+  .phase.live { border-color: rgba(16, 185, 129, 0.55); box-shadow: 0 0 22px -6px rgba(16, 185, 129, 0.35); }
+  .phase.mapped { border-color: rgba(245, 158, 11, 0.5); }
+  /* Vidarbha scale-up: the route and the 11-district readiness tracker. */
+  .phase .path { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.4rem; margin-top: 0.6rem; font-size: 0.74rem; font-weight: 700; }
+  .phase .path span { padding: 0.2rem 0.5rem; border-radius: 0.45rem; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); }
+  .phase .path i { color: var(--muted); font-style: normal; }
+  .readiness-badge { display: inline-flex; align-items: center; gap: 0.4rem; margin-top: 0.7rem; padding: 0.28rem 0.7rem; border-radius: 999px; font-size: 0.74rem; font-weight: 800; color: #A5F3FC; border: 1px solid rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.1); font-variant-numeric: tabular-nums; }
+  .readiness-badge::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: #22D3EE; box-shadow: 0 0 10px rgba(34, 211, 238, 0.7); flex: none; }
+  .districts { margin-top: 0.55rem; display: grid; gap: 0.35rem; }
+  .districts .stage { display: grid; grid-template-columns: 3.4rem minmax(0, 1fr); gap: 0.4rem; align-items: start; }
+  .districts .stage > b { padding-top: 0.2rem; font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .districts ul { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
+  .districts li { padding: 0.14rem 0.5rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700; border: 1px dashed var(--line-strong); color: var(--muted); }
+  .districts li.live { border: 1px solid rgba(16, 185, 129, 0.55); color: #6EE7B7; background: rgba(16, 185, 129, 0.1); }
+  .districts li.mapped { border: 1px solid rgba(245, 158, 11, 0.5); color: #FCD34D; background: rgba(245, 158, 11, 0.08); }
+  .districts li.next { border: 1px solid rgba(34, 211, 238, 0.4); color: #A5F3FC; }
+  details.fold > summary { cursor: pointer; font-weight: 800; list-style: none; display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
+  details.fold > summary::-webkit-details-marker { display: none; }
+  details.fold > summary::before { content: ""; flex: none; width: 0.5rem; height: 0.5rem; border-right: 2px solid var(--gold); border-bottom: 2px solid var(--gold); transform: rotate(-45deg); transition: transform 0.2s var(--ease); }
+  details.fold[open] > summary::before { transform: rotate(45deg); }
+  @media (prefers-reduced-motion: reduce) { .bar, .bar-val, .meter > div { transition: none; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-6xl px-4 pb-16 pt-6">
+  <div class="flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <p class="gp-label">Nagpur Municipal Corporation &middot; Traffic Police</p>
+      <h1 class="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">Side-lane parking pilot: live impact</h1>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button type="button" id="btn-rush" class="gp-btn gold px-4 py-2.5 text-sm">Simulate Rush Hour</button>
+      <button type="button" id="btn-reset" class="gp-btn px-4 py-2.5 text-sm">Reset Demo Data</button>
+    </div>
+  </div>
+
+  <!-- KPIs -->
+  <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div class="kpi gp-glass">
+      <p class="cap">Total Free Side-Lane Capacity</p>
+      <p class="val mt-2" style="color: #34D399"><span id="kpi-free">{{ stats.total_free }}</span>
+        <span class="unit">slots</span></p>
+      <p id="kpi-free-sub" class="sub"></p>
+    </div>
+    <div class="kpi gold gp-glass">
+      <div class="flex items-start justify-between gap-2">
+        <p class="cap">Estimated Vehicles Diverted Off Main Streets</p>
+        <span id="kpi-diverted-basis" class="gp-pill"></span>
+      </div>
+      <p class="val mt-2" id="kpi-diverted">{{ stats.vehicles_diverted }}</p>
+      <p id="kpi-diverted-sub" class="sub"></p>
+    </div>
+    <div class="kpi gp-glass">
+      <div class="flex items-start justify-between gap-2">
+        <p class="cap">Average Search-to-Park Time Reduction</p>
+        <span id="kpi-time-basis" class="gp-pill"></span>
+      </div>
+      <p class="val mt-2"><span id="kpi-time">{{ stats.search_time.reduction_min }}</span>
+        <span class="unit">min saved</span></p>
+      <p id="kpi-time-sub" class="sub"></p>
+    </div>
+    <div class="kpi gp-glass" id="kpi-util-card">
+      <p class="cap">Peak-Hour Side-Lane Utilization</p>
+      <p class="val mt-2"><span id="kpi-util">{{ stats.peak_utilization_pct }}</span><span class="unit" style="font-size: 1.5rem">%</span></p>
+      <div class="meter mt-3"><div id="kpi-util-bar" class="bg-emerald-500" style="width:0%"></div></div>
+      <p id="kpi-util-sub" class="sub"></p>
+    </div>
+  </div>
+
+  <!-- Corridor impact: kerb load against side-lane use, one row per lane -->
+  <section id="impact" class="gp-glass mt-4" aria-label="Corridor impact chart">
+    <div class="card-head">
+      <h2>Corridor impact: main-road kerb congestion vs side-lane utilization</h2>
+      <p id="impact-finding"></p>
+    </div>
+    <div class="px-3 pb-3 pt-3 sm:px-4">
+      <div class="impact-legend px-2">
+        <span><i style="background: var(--kerb)"></i>Main-road kerb load: latest count as % of the "before" count</span>
+        <span><i style="background: var(--lane)"></i>Side-lane utilization: % of legal slots in use</span>
+      </div>
+      <div id="impact-rows" class="mt-2"></div>
+      <div class="impact-row impact-axis-row" aria-hidden="true" style="padding-top: 0; padding-bottom: 0">
+        <span class="lane-name">Hover or tap a row for the counts behind it</span>
+        <div class="impact-plot"><div id="impact-axis" class="impact-axis"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main-street kerb counts: the direct measure -->
+  <section class="gp-glass mt-4 overflow-hidden" aria-label="Main-street kerb counts">
+    <div class="card-head">
+      <h2>Is it working? Vehicles parked on the main-street kerb, before vs now</h2>
+      <p>A constable, attendant or shopkeeper stands on the main road at peak hour and counts the vehicles parked along the kerb.
+        The first count for a road is its "before" number; every later count is compared with it. Attendants can also save counts from their remote.</p>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="gp-table min-w-[720px]">
+        <thead>
+          <tr>
+            <th class="first">Main road</th>
+            <th>Before</th>
+            <th>Latest</th>
+            <th>Change</th>
+            <th>Record a count</th>
+          </tr>
+        </thead>
+        <tbody id="kerb-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="mt-4 grid gap-4 lg:grid-cols-3">
+    <!-- Lane table -->
+    <section class="gp-glass min-w-0 overflow-hidden lg:col-span-2" aria-label="Lane status">
+      <div class="card-head">
+        <h2>Lane-by-lane status and enforcement cue</h2>
+        <p>Kerb parking on a main road is enforceable when its legal side lane has space. If the lane is full, blocked or residents have complained, fix the lane first.</p>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="gp-table min-w-[700px]">
+          <thead>
+            <tr>
+              <th class="first">Side lane</th>
+              <th class="num">Cars free</th>
+              <th class="num">Bikes free</th>
+              <th>Utilization</th>
+              <th>Enforcement cue</th>
+            </tr>
+          </thead>
+          <tbody id="lane-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Activity -->
+    <section class="gp-glass min-w-0" aria-label="Activity">
+      <div class="card-head">
+        <h2>Today</h2>
+      </div>
+      <dl id="today" class="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3 text-sm"></dl>
+      <div class="gp-rule border-t px-4 py-3">
+        <h3 class="gp-label">Residents and shopkeepers</h3>
+        <p id="resident-line" class="mt-1 text-sm"></p>
+      </div>
+      <div class="gp-rule border-t px-4 py-3">
+        <h3 class="gp-label">Recent activity</h3>
+        <ul id="events" class="mt-2 space-y-2 text-sm"></ul>
+      </div>
+    </section>
+  </div>
+
+  <!-- Rollout tracker -->
+  <section class="gp-glass mt-4 p-4" aria-label="Rollout">
+    <h2 class="text-base font-extrabold">Pilot-to-city rollout</h2>
+    <p class="gp-muted mt-1 text-xs leading-relaxed">Each phase's status comes from the data: "Live" means a person kept counts in at least one of its lanes today.
+      One more lane costs one registry entry, one printed board with a QR, and one shopkeeper or watchman with a phone. No sensors.</p>
+    <ol id="phases" class="mt-3 grid gap-3 md:grid-cols-3"></ol>
+
+    <details class="fold gp-rule mt-4 rounded-xl border px-3 py-1" style="background: rgba(255, 255, 255, 0.03)">
+      <summary class="text-sm">Register a new side lane</summary>
+      <form id="lane-form" class="mb-3 mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" autocomplete="off">
+        <label class="gp-muted text-xs font-bold sm:col-span-2">Lane name
+          <input name="name" required minlength="3" maxlength="80" placeholder="e.g. Gokulpeth Market - Lane 2"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Area
+          <input name="area" required minlength="2" maxlength="40" placeholder="e.g. Gokulpeth"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Main road it relieves
+          <input name="main_road" required minlength="2" maxlength="60" list="road-list" placeholder="e.g. WHC Road"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <datalist id="road-list">
+          {% for road in stats.kerb.roads %}<option value="{{ road.main_road }}"></option>{% endfor %}
+        </datalist>
+        <label class="gp-muted text-xs font-bold">Car slots
+          <input name="car_capacity" type="number" required min="0" max="500" value="0"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Two-wheeler slots
+          <input name="bike_capacity" type="number" required min="0" max="500" value="0"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Vehicle width
+          <select name="width_label" class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal">
+            {% for item in stats.form_options.width_labels %}<option>{{ item }}</option>{% endfor %}
+          </select></label>
+        <label class="gp-muted text-xs font-bold">Legal status
+          <select name="legal_status" class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal">
+            {% for item in stats.form_options.legal_statuses %}<option>{{ item }}</option>{% endfor %}
+          </select></label>
+        <label class="gp-muted text-xs font-bold">Walk back to main road (minutes)
+          <input name="walk_minutes" type="number" required min="1" max="30" value="2"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Walk back (metres)
+          <input name="walk_metres" type="number" required min="5" max="2000" value="100"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Latitude
+          <input name="lat" type="number" required step="0.0001" min="20.9" max="21.3" placeholder="21.1458"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Longitude
+          <input name="lng" type="number" required step="0.0001" min="78.9" max="79.3" placeholder="79.0882"
+                 class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal"></label>
+        <label class="gp-muted text-xs font-bold">Rollout phase
+          <select name="phase" class="gp-input mt-1 w-full px-3 py-2 text-sm font-normal">
+            <option value="1">Phase 1</option><option value="2">Phase 2</option><option value="3">Phase 3</option>
+          </select></label>
+        <div class="flex items-end sm:col-span-2 lg:col-span-3">
+          <button type="submit" class="gp-btn gold flex-none px-4 py-2.5 text-sm">Register lane</button>
+          <p class="gp-muted ml-3 text-xs">Tip: long-press the spot in Google Maps to copy its coordinates. The lane appears for drivers at once; print its board from the Sign page.</p>
+        </div>
+      </form>
+    </details>
+  </section>
+
+  <details class="fold gp-glass mt-4 px-4 py-1 text-sm">
+    <summary>How pilot metrics are calculated</summary>
+    <ul class="gp-muted mb-3 mt-1 list-disc space-y-1.5 pl-5 text-[0.82rem] leading-relaxed">
+      <li>The five starting lanes are sample pilot data, not real NMC approvals.</li>
+      <li>Free capacity and utilization are live counts kept by lane attendants and driver holds.</li>
+      <li>"Vehicles diverted" is the drop in main-street kerb counts where a before and a later count exist; until then it is only the number of drivers who confirmed parking through the app today.</li>
+      <li>Search-time reduction compares what parked drivers say parking used to take with the measured time from holding a bay to "Confirm Parked".</li>
+      <li>Each park counts as at least {{ stats.search_time.guided_floor_min }} and at most {{ stats.search_time.guided_cap_min }} minutes, so one stray reading cannot swing the figure. A hold confirmed within seconds (a demo tap, nobody drove) is not counted as a measurement at all. The saving is never shown below zero.</li>
+      <li>Any part not yet measured uses an assumption ({{ stats.search_time.assumed_baseline_min }} min before, {{ stats.search_time.assumed_guided_min }} min with the app) and the card is marked "Assumed".</li>
+      <li>In the corridor chart, kerb load is the latest main-road count as a share of that road's "before" count (100% means no change); a road with no count shows an empty bar. Side-lane utilization is the share of that lane's legal slots in use right now.</li>
+    </ul>
+  </details>
+</div>
+{# Outside the glass cards: a blurred card would become the anchor for this fixed tooltip. #}
+<div id="impact-tip" role="tooltip" hidden></div>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  let stats = {{ stats | tojson }};
+  let kerbRoadKey = null;   // which roads the kerb table was built for
+
+  const EVENT_LABEL = {
+    hold_created: 'Driver held a slot',
+    hold_released: 'Driver released a hold',
+    hold_expired: 'Hold expired, slot released',
+    parked: 'Driver confirmed parked',
+    left: 'Driver left, slot freed',
+    survey_answered: 'Driver answered the search-time question',
+    attendant_entered: 'Attendant: vehicle entered',
+    attendant_left: 'Attendant: vehicle left',
+    verified: 'Attendant verified counts',
+    lane_blocked: 'Attendant marked lane BLOCKED',
+    lane_cleared: 'Attendant cleared the block',
+    reported_full: 'Driver reported lane full',
+    reported_blocked: 'Driver reported lane blocked',
+    reports_cleared: 'Attendant cleared driver alerts',
+    resident_gate_blocked: 'Resident: gate or shop front blocked',
+    resident_too_crowded: 'Resident: too many outside vehicles',
+    resident_nuisance: 'Resident: noise or nuisance',
+    resident_unsafe: 'Resident: unsafe or poor lighting',
+    resident_all_fine: 'Resident: all fine',
+    resident_resolved: 'Resident problem sorted',
+    kerb_baseline: 'Main-road "before" count recorded',
+    kerb_count: 'Main-road count recorded',
+    lane_registered: 'New side lane registered',
+    rush_hour_simulated: 'Rush hour simulated (demo)'
+  };
+  const PHASE_STATE = {
+    live: { label: 'Live', chip: 'ok', ring: 'live' },
+    mapped: { label: 'Mapped, no attendant yet today', chip: 'warn', ring: 'mapped' },
+    planned: { label: 'Planned', chip: '', ring: 'planned' }
+  };
+  const BASIS_CHIP = {
+    measured: ['Measured', 'ok'],
+    partly_measured: ['Partly measured', 'warn'],
+    assumed: ['Assumed', ''],
+    kerb_counts: ['Kerb counts', 'ok'],
+    app_parks: ['App parks only', 'warn']
+  };
+
+  function setText(id, value) { document.getElementById(id).textContent = value; }
+  function barColor(pct) { return pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500'; }
+  function chip(id, basis) {
+    const el = document.getElementById(id);
+    const def = BASIS_CHIP[basis] || BASIS_CHIP.assumed;
+    el.textContent = def[0];
+    el.className = 'gp-pill ' + def[1];
+  }
+
+  function cue(lane) {
+    if (lane.is_blocked) {
+      return '<span class="gp-pill wrap bad">Lane blocked: clear it first</span>';
+    }
+    if (lane.resident_open > 0) {
+      return '<span class="gp-pill wrap bad">' + lane.resident_open + ' resident complaint(s): send patrol</span>';
+    }
+    if (lane.open_reports > 0) {
+      return '<span class="gp-pill wrap warn">' + lane.open_reports + ' driver alert(s): verify lane</span>';
+    }
+    if (lane.car_free + lane.bike_free === 0) {
+      return '<span class="gp-pill wrap">Lane full: no legal alternative</span>';
+    }
+    return '<span class="gp-pill wrap ok">Space free: enforce ' + GP.esc(lane.main_road) + ' kerb</span>';
+  }
+
+  // The kerb table has inputs, so its rows are built once and only the
+  // number cells are refreshed; otherwise a refresh would wipe what an
+  // official is typing.
+  function renderKerb() {
+    const roads = stats.kerb.roads;
+    const key = roads.map(function (r) { return r.main_road; }).join('|');
+    const body = document.getElementById('kerb-rows');
+    if (key !== kerbRoadKey) {
+      kerbRoadKey = key;
+      body.innerHTML = roads.map(function (r, i) {
+        return '<tr>'
+          + '<td class="first font-bold">' + GP.esc(r.main_road) + '</td>'
+          + '<td class="gp-num" id="kerb-b-' + i + '"></td>'
+          + '<td class="gp-num" id="kerb-l-' + i + '"></td>'
+          + '<td class="gp-num font-bold" id="kerb-c-' + i + '"></td>'
+          + '<td><div class="flex flex-wrap items-center gap-2">'
+          +   '<input type="number" min="0" max="500" inputmode="numeric" aria-label="Vehicles on ' + GP.esc(r.main_road) + ' kerb"'
+          +   ' id="kerb-in-' + i + '" placeholder="count" class="gp-input w-20 px-2 py-1.5 text-sm">'
+          +   '<button type="button" data-kerb="count" data-index="' + i + '" class="gp-btn gold-line px-3 py-1.5 text-xs">Save count</button>'
+          +   '<button type="button" data-kerb="baseline" data-index="' + i + '" class="gp-btn px-3 py-1.5 text-xs">Save as new "before"</button>'
+          + '</div></td></tr>';
+      }).join('');
+    }
+    roads.forEach(function (r, i) {
+      setText('kerb-b-' + i, r.baseline === null ? 'not counted yet' : r.baseline + '  (' + GP.ago(r.baseline_seconds_ago) + ')');
+      setText('kerb-l-' + i, r.latest === null ? (r.baseline === null ? '–' : 'no follow-up yet') : r.latest + '  (' + GP.ago(r.latest_seconds_ago) + ')');
+      const cell = document.getElementById('kerb-c-' + i);
+      if (r.change === null) {
+        cell.textContent = '–';
+        cell.className = 'gp-num gp-muted font-bold';
+      } else {
+        cell.textContent = (r.change > 0 ? '+' : '') + r.change + (r.change_pct !== null ? '  (' + (r.change_pct > 0 ? '+' : '') + r.change_pct + '%)' : '');
+        cell.className = 'gp-num font-bold ' + (r.change < 0 ? 'text-emerald-400' : r.change > 0 ? 'text-rose-400' : 'gp-muted');
+      }
+    });
+  }
+
+  // ---- Corridor impact chart ---------------------------------------------
+  // One row per side lane, two bars on one 0-100% axis: how loaded the main
+  // road's kerb is (latest count as a share of the "before" count) and how
+  // full the legal side lane is. Rows are built once and then only resized,
+  // so a refresh animates the bars instead of redrawing them.
+  let impactKey = null;
+  let impactMax = 100;
+  const impactTip = document.getElementById('impact-tip');
+
+  function impactData() {
+    const roads = {};
+    stats.kerb.roads.forEach(function (r) { roads[r.main_road] = r; });
+    return stats.lanes.map(function (l) {
+      const r = roads[l.main_road] || { baseline: null, latest: null };
+      const capacity = l.car_capacity + l.bike_capacity;
+      let kerbPct = null;
+      if (r.baseline !== null && r.baseline > 0) {
+        kerbPct = r.latest === null ? 100 : Math.round(1000 * r.latest / r.baseline) / 10;
+      }
+      return { lane: l, road: r, kerbPct: kerbPct, lanePct: l.utilization_pct,
+               used: capacity - l.car_free - l.bike_free, capacity: capacity };
+    });
+  }
+
+  function impactFinding() {
+    const k = stats.kerb;
+    const use = 'Side lanes are ' + stats.utilization_pct + '% full right now';
+    if (k.roads_measured) {
+      const trend = k.reduction > 0
+        ? 'Kerb parking is down ' + k.reduction + ' vehicle(s)' + (k.reduction_pct !== null ? ' (' + k.reduction_pct + '%)' : '')
+        : k.reduction < 0 ? 'Kerb parking is UP by ' + (-k.reduction) + ' vehicle(s)' : 'Kerb parking is unchanged';
+      return trend + ' on the ' + k.roads_measured + ' of ' + k.roads_total + ' main roads counted twice. ' + use + '.';
+    }
+    if (k.roads_with_baseline) {
+      return use + '. ' + k.roads_with_baseline + ' main road(s) have a "before" count only: record a follow-up count below to see the kerb change.';
+    }
+    return use + '. No main road has been counted yet, so the kerb bars are empty: record a "before" count below.';
+  }
+
+  function impactKerbText(d) {
+    if (d.road.baseline === null) return 'Kerb not counted yet';
+    if (d.road.baseline === 0) return 'Kerb count was 0 before' + (d.road.latest !== null ? ', ' + d.road.latest + ' now' : '');
+    if (d.road.latest === null) return d.road.baseline + ' on the kerb in the "before" count, no follow-up yet';
+    return d.road.latest + ' on the kerb now, ' + d.road.baseline + ' before';
+  }
+
+  function renderImpact() {
+    const rows = impactData();
+    const box = document.getElementById('impact-rows');
+    const top = rows.reduce(function (m, d) { return Math.max(m, d.kerbPct || 0, d.lanePct); }, 100);
+    const max = Math.ceil(top / 25) * 25;
+    const key = rows.map(function (d) { return d.lane.id; }).join('|') + '/' + max;
+    setText('impact-finding', impactFinding());
+
+    if (key !== impactKey) {
+      impactKey = key;
+      impactMax = max;
+      const seg = (2500 / max).toFixed(3) + '%';
+      const ref = max > 100 ? '<i class="impact-ref" style="left:' + (10000 / max).toFixed(2) + '%"></i>' : '';
+      box.innerHTML = rows.map(function (d, i) {
+        return '<div class="impact-row" tabindex="0" data-impact="' + i + '">'
+          + '<div class="min-w-0"><p class="road">' + GP.esc(d.lane.main_road) + '</p>'
+          + '<p class="lane-name">' + GP.esc(d.lane.name) + '</p></div>'
+          + '<div class="impact-plot"><div class="impact-track" style="--seg:' + seg + '">'
+          + '<div class="bar-line" id="imp-k-' + i + '"></div>'
+          + '<div class="bar-line"><div class="bar lane" id="imp-l-' + i + '" style="width:0"></div>'
+          + '<span class="bar-val" id="imp-lv-' + i + '" style="left:0"></span></div>'
+          + ref + '</div></div></div>';
+      }).join('');
+      let ticks = '';
+      for (let v = 0; v <= max; v += 25) {
+        ticks += '<span style="left:' + (100 * v / max) + '%">' + v + '%' + (v === 100 && max > 100 ? ' = before' : '') + '</span>';
+      }
+      document.getElementById('impact-axis').innerHTML = ticks;
+      box.getBoundingClientRect();   // settle the zero widths so the bars grow in
+    }
+
+    rows.forEach(function (d, i) {
+      const kerb = document.getElementById('imp-k-' + i);
+      const state = d.kerbPct === null ? 'none' : 'bar';
+      if (kerb.dataset.state !== state) {
+        kerb.dataset.state = state;
+        kerb.innerHTML = state === 'none'
+          ? '<span class="bar-empty">Kerb not counted yet</span>'
+          : '<div class="bar kerb" style="width:0"></div><span class="bar-val" style="left:0"></span>';
+        kerb.getBoundingClientRect();
+      }
+      if (state === 'bar') {
+        const kerbWidth = (100 * d.kerbPct / impactMax) + '%';
+        kerb.firstChild.style.width = kerbWidth;
+        kerb.lastChild.style.left = kerbWidth;
+        kerb.lastChild.textContent = d.kerbPct + '%';
+      }
+      const laneWidth = (100 * d.lanePct / impactMax) + '%';
+      document.getElementById('imp-l-' + i).style.width = laneWidth;
+      const value = document.getElementById('imp-lv-' + i);
+      value.style.left = laneWidth;
+      value.textContent = d.lanePct + '%';
+      kerb.closest('.impact-row').setAttribute('aria-label', d.lane.main_road + ', ' + d.lane.name + '. '
+        + impactKerbText(d) + '. Side lane ' + d.lanePct + '% full, ' + d.used + ' of ' + d.capacity + ' slots in use.');
+    });
+  }
+
+  // One tooltip for the chart, filled with text nodes only.
+  function tipRow(color, value, note) {
+    const row = document.createElement('div');
+    row.className = 't-row';
+    const keyEl = document.createElement('span');
+    keyEl.className = 't-key';
+    keyEl.style.background = color;
+    const val = document.createElement('span');
+    val.className = 't-val';
+    val.textContent = value;
+    const text = document.createElement('span');
+    text.className = 't-note';
+    text.textContent = note;
+    row.append(keyEl, val, text);
+    return row;
+  }
+  function showImpactTip(row, x, y) {
+    const d = impactData()[Number(row.dataset.impact)];
+    if (!d) return;
+    impactTip.textContent = '';
+    const head = document.createElement('div');
+    head.className = 't-head';
+    head.textContent = d.lane.main_road + ' · ' + d.lane.name;
+    impactTip.append(head,
+      tipRow('#D97706', d.kerbPct === null ? '–' : d.kerbPct + '%', impactKerbText(d)),
+      tipRow('#10B981', d.lanePct + '%', d.used + ' of ' + d.capacity + ' side-lane slots in use'));
+    impactTip.hidden = false;
+    const box = impactTip.getBoundingClientRect();
+    impactTip.style.left = Math.max(8, Math.min(window.innerWidth - box.width - 8, x + 14)) + 'px';
+    impactTip.style.top = Math.max(8, Math.min(window.innerHeight - box.height - 8, y + 16)) + 'px';
+  }
+  (function () {
+    const box = document.getElementById('impact-rows');
+    box.addEventListener('pointermove', function (event) {
+      const row = event.target.closest('.impact-row');
+      if (row) showImpactTip(row, event.clientX, event.clientY); else impactTip.hidden = true;
+    });
+    box.addEventListener('pointerleave', function () { impactTip.hidden = true; });
+    box.addEventListener('focusin', function (event) {
+      const row = event.target.closest('.impact-row');
+      if (!row) return;
+      const r = row.getBoundingClientRect();
+      showImpactTip(row, r.left + 24, r.bottom - 12);
+    });
+    box.addEventListener('focusout', function () { impactTip.hidden = true; });
+    window.addEventListener('scroll', function () { impactTip.hidden = true; }, { passive: true });
+  })();
+
+  function render() {
+    const s = stats;
+    setText('kpi-free', s.total_free);
+    setText('kpi-free-sub', 'Cars ' + s.car_free + ' of ' + s.car_capacity + ' · Two-wheelers ' + s.bike_free + ' of ' + s.bike_capacity);
+
+    // Vehicles diverted
+    const k = s.kerb;
+    setText('kpi-diverted', s.vehicles_diverted);
+    chip('kpi-diverted-basis', s.diverted_basis);
+    if (s.diverted_basis === 'kerb_counts') {
+      const trend = k.reduction >= 0
+        ? (k.reduction_pct !== null ? k.reduction_pct + '% fewer' : 'no change')
+        : 'UP by ' + (-k.reduction) + ', not down';
+      setText('kpi-diverted-sub', 'Main-street kerb: ' + k.baseline_total + ' before, ' + k.latest_total + ' now ('
+        + trend + ') on ' + k.roads_measured + ' of ' + k.roads_total + ' roads counted');
+    } else {
+      setText('kpi-diverted-sub', 'Drivers who confirmed parking through the app today. '
+        + (k.roads_with_baseline
+            ? k.roads_with_baseline + ' road(s) have a "before" count; record a follow-up count below for a direct measure.'
+            : 'No main-road count yet: record a "before" count below for a direct measure.'));
+    }
+
+    // Search-to-park time
+    const st = s.search_time;
+    setText('kpi-time', st.reduction_min);
+    chip('kpi-time-basis', st.basis);
+    setText('kpi-time-sub',
+      'Before: ' + st.baseline_min + ' min ('
+      + (st.baseline_basis === 'measured' ? 'said by ' + st.baseline_samples + ' parked driver(s)' : 'assumed') + ') · With GullyPark: '
+      + st.guided_min + ' min ('
+      + (st.guided_basis === 'measured' ? 'timed from hold to Confirm Parked over ' + st.guided_samples + ' park(s)' : 'assumed')
+      + (st.guided_quick_taps ? '; ' + st.guided_quick_taps + ' quick demo tap(s) not counted' : '') + ')');
+
+    setText('kpi-util', s.peak_utilization_pct);
+    const bar = document.getElementById('kpi-util-bar');
+    bar.style.width = Math.min(100, s.peak_utilization_pct) + '%';
+    bar.className = barColor(s.peak_utilization_pct);
+    document.getElementById('kpi-util-card').className = 'kpi gp-glass '
+      + (s.peak_utilization_pct >= 90 ? 'bad' : s.peak_utilization_pct >= 70 ? 'warn' : '');
+    setText('kpi-util-sub', 'Highest recorded so far · right now ' + s.utilization_pct + '% ('
+      + s.side_lane_occupied + ' of ' + s.total_capacity + ' slots in use)');
+
+    renderKerb();
+    renderImpact();
+
+    document.getElementById('lane-rows').innerHTML = s.lanes.map(function (l) {
+      return '<tr>'
+        + '<td class="first lane-cell"><p class="font-bold">' + GP.esc(l.name) + '</p>'
+        +   '<p class="gp-muted text-xs leading-relaxed">' + GP.esc(l.area) + ' · ' + GP.esc(l.main_road) + ' · ' + GP.esc(l.legal_status)
+        +   ' · Phase ' + l.phase + ' · checked ' + GP.ago(l.verified_seconds_ago)
+        +   ' · ' + (l.attended_today ? 'attendant active today' : 'no attendant activity today') + '</p></td>'
+        + '<td class="num">' + (l.car_capacity ? l.car_free + ' / ' + l.car_capacity : '&ndash;') + '</td>'
+        + '<td class="num">' + (l.bike_capacity ? l.bike_free + ' / ' + l.bike_capacity : '&ndash;') + '</td>'
+        + '<td><div class="flex items-center gap-2"><div class="meter w-20">'
+        +   '<div class="' + barColor(l.utilization_pct) + '" style="width:' + Math.min(100, l.utilization_pct) + '%"></div></div>'
+        +   '<span class="gp-num">' + l.utilization_pct + '%</span></div></td>'
+        + '<td>' + cue(l) + '</td>'
+        + '</tr>';
+    }).join('');
+
+    const today = [
+      ['Slots held via app', s.today.holds_created],
+      ['Confirmed parked', s.today.confirmed_parked],
+      ['Holds expired', s.today.holds_expired],
+      ['Driver alerts', s.today.driver_reports],
+      ['Attendant updates', s.today.attendant_updates],
+      ['Main-road counts', s.today.kerb_counts],
+      ['Resident complaints', s.today.resident_reports],
+      ['Lanes needing attention', s.needs_attention.length]
+    ];
+    document.getElementById('today').innerHTML = today.map(function (row) {
+      return '<div><dt class="gp-muted text-xs">' + row[0] + '</dt><dd class="gp-num text-2xl font-black">' + row[1] + '</dd></div>';
+    }).join('');
+
+    setText('resident-line', s.resident.open + ' open problem(s) · ' + s.resident.resolved_today
+      + ' sorted today · ' + s.resident.all_fine_today + ' said "all fine" today');
+
+    document.getElementById('events').innerHTML = s.events.length
+      ? s.events.map(function (e) {
+          const where = e.detail || e.lane_name;
+          return '<li class="flex justify-between gap-3"><span><span class="font-semibold">' + GP.esc(EVENT_LABEL[e.kind] || e.kind) + '</span>'
+            + (where ? '<span class="gp-muted block text-xs">' + GP.esc(where) + '</span>' : '') + '</span>'
+            + '<span class="gp-muted shrink-0 text-xs">' + GP.ago(e.seconds_ago) + '</span></li>';
+        }).join('')
+      : '<li class="gp-muted">No activity yet. Hold a spot from the Driver view or tap Simulate Rush Hour.</li>';
+
+    document.getElementById('phases').innerHTML = s.phases.map(function (p) {
+      const state = PHASE_STATE[p.state] || PHASE_STATE.planned;
+      return '<li class="phase ' + state.ring + '">'
+        + '<div class="flex flex-wrap items-center justify-between gap-2"><p class="gp-label">Phase ' + p.phase + '</p>'
+        + '<span class="gp-pill wrap ' + state.chip + '">' + state.label + '</span></div>'
+        + '<p class="mt-2 font-extrabold">' + GP.esc(p.title) + '</p>'
+        + '<p class="gp-muted mt-1 text-xs leading-relaxed">' + GP.esc(p.note) + '</p>'
+        + '<p class="mt-2 text-xs font-bold">'
+        + (p.lanes
+            ? p.lanes + ' lane(s) · ' + p.capacity + ' slots · ' + p.attended_today + ' attended today'
+              + '<span class="gp-muted block font-normal">' + GP.esc(p.areas.join(', ')) + '</span>'
+            : 'No lanes registered yet')
+        + '</p>' + scaleUp(p) + '</li>';
+    }).join('');
+  }
+
+  // Vidarbha scale-up: the route, then where each of the 11 districts sits in
+  // the plan. Only the Nagpur chip reflects live data; the rest is a sequence.
+  const DISTRICT_STAGES = [
+    { key: 'pilot', label: 'Pilot', match: ['live', 'mapped'] },
+    { key: 'next', label: 'Next', match: ['next'] },
+    { key: 'later', label: 'Later', match: ['later'] }
+  ];
+  function scaleUp(p) {
+    let html = '';
+    if (p.path && p.path.length) {
+      html += '<p class="path" aria-label="Scale-up route">' + p.path.map(function (step) {
+        return '<span>' + GP.esc(step) + '</span>';
+      }).join('<i aria-hidden="true">&rarr;</i>') + '</p>';
+    }
+    if (!p.districts || !p.readiness) return html;
+    const r = p.readiness;
+    html += '<p class="readiness-badge" id="district-readiness">District readiness: '
+      + r.with_lanes + ' of ' + r.total + ' piloting &middot; ' + r.next + ' next &middot; ' + r.later + ' later</p>'
+      + '<div class="districts">' + DISTRICT_STAGES.map(function (stage) {
+        const names = p.districts.filter(function (d) { return stage.match.indexOf(d.stage) !== -1; });
+        return '<div class="stage"><b>' + stage.label + '</b><ul>' + names.map(function (d) {
+          const note = d.stage === 'live' ? ' (counts kept today)' : (d.stage === 'mapped' ? ' (lanes mapped)' : '');
+          return '<li class="' + d.stage + '">' + GP.esc(d.name) + note + '</li>';
+        }).join('') + '</ul></div>';
+      }).join('') + '</div>'
+      + '<p class="gp-muted mt-2 text-[0.7rem] leading-relaxed">A rollout plan, not a measurement: only Nagpur has registered lanes so far.</p>';
+    return html;
+  }
+
+  async function refresh() {
+    try { stats = await GP.api('/api/stats'); render(); } catch (e) { /* keep last data */ }
+  }
+
+  async function run(button, path, message) {
+    button.disabled = true;
+    try {
+      const data = await GP.api(path, 'POST');
+      stats = data.stats;
+      render();
+      GP.toast(message, 'ok');
+    } catch (err) {
+      GP.toast(GP.errText(err), 'error');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  document.getElementById('btn-rush').addEventListener('click', function () {
+    run(this, '/api/simulate-rush-hour', 'Rush hour simulated: side lanes are filling up.');
+  });
+  document.getElementById('btn-reset').addEventListener('click', function () {
+    run(this, '/api/reset-demo', 'Demo data reset to the starting counts.');
+  });
+
+  // Save a main-road kerb count.
+  document.addEventListener('click', async function (event) {
+    const el = event.target.closest('[data-kerb]');
+    if (!el) return;
+    const index = Number(el.dataset.index);
+    const road = stats.kerb.roads[index];
+    const input = document.getElementById('kerb-in-' + index);
+    const count = Number(input.value);
+    if (!road || input.value === '' || !Number.isInteger(count) || count < 0 || count > 500) {
+      GP.toast('Enter a whole number from 0 to 500.', 'error');
+      input.focus();
+      return;
+    }
+    try {
+      await GP.api('/api/kerb-counts', 'POST', {
+        main_road: road.main_road, count: count, source: 'official',
+        as_baseline: el.dataset.kerb === 'baseline'
+      });
+      input.value = '';
+      GP.toast('Count saved for ' + road.main_road + '.', 'ok');
+      refresh();
+    } catch (err) {
+      GP.toast(err.detail, 'error');
+    }
+  });
+
+  // Register a new side lane.
+  document.getElementById('lane-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const form = event.target;
+    const f = new FormData(form);
+    const button = form.querySelector('button[type="submit"]');
+    const body = {
+      name: String(f.get('name')).trim(),
+      area: String(f.get('area')).trim(),
+      main_road: String(f.get('main_road')).trim(),
+      car_capacity: Number(f.get('car_capacity')),
+      bike_capacity: Number(f.get('bike_capacity')),
+      width_label: f.get('width_label'),
+      legal_status: f.get('legal_status'),
+      walk_minutes: Number(f.get('walk_minutes')),
+      walk_metres: Number(f.get('walk_metres')),
+      lat: Number(f.get('lat')),
+      lng: Number(f.get('lng')),
+      phase: Number(f.get('phase'))
+    };
+    button.disabled = true;
+    try {
+      const data = await GP.api('/api/lanes', 'POST', body);
+      form.reset();
+      GP.toast('Registered: ' + data.lane.name + '. Drivers can see it now.', 'ok');
+      refresh();
+    } catch (err) {
+      GP.toast(err.status === 422 ? 'Check the form: every field is needed and must be in range.' : err.detail, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  render();
+  setInterval(refresh, 5000);
+})();
+</script>
+{% endblock %}

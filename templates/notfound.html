@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Not found - GullyPark Nagpur{% endblock %}
+
+{# Shown to a person in a browser who opens a lane or page that does not
+   exist (an old QR code, a mistyped address). Scripts still get JSON. #}
+{% block content %}
+<div class="mx-auto max-w-xl px-4 pb-16 pt-10">
+  <section class="gp-glass strong p-6 text-center" aria-labelledby="nf-title">
+    <h1 id="nf-title" class="text-2xl font-extrabold tracking-tight">
+      {% if lane_missing %}This lane is not on GullyPark{% else %}Page not found{% endif %}
+    </h1>
+    <p class="gp-muted mt-2 text-base">
+      {% if lane_missing %}The board you scanned may be out of date, or the lane has been removed.{% else %}That address does not exist here.{% endif %}
+    </p>
+    <p class="gp-muted mt-3 text-base" lang="hi">यह गली या पेज नहीं मिला। नीचे का बटन दबाकर सभी गलियाँ देखें।</p>
+    <p class="gp-muted mt-1 text-base" lang="mr">ही गल्ली किंवा पान सापडले नाही. खालील बटण दाबून सर्व गल्ल्या पहा.</p>
+    <a href="/" class="gp-btn gold mt-6 inline-flex min-h-[3.5rem] w-full items-center justify-center px-4 text-lg">
+      See all parking lanes
+    </a>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+{% block title %}Kerb Signboard &amp; QR - {{ lane.name }} - GullyPark Nagpur{% endblock %}
+
+{% block head %}
+<script src="/static/vendor/qrcode/qrcode.min.js"></script>
+<style>
+  #qr img, #qr canvas { width: 100%; height: auto; display: block; }
+  /* The board itself stays a daylight sign: dark ink on white, whatever the page theme. */
+  #board { color: #0f172a; color-scheme: light; }
+
+  /* On screen the board hangs in a brushed-metal frame under a street lamp. */
+  .sign-stage { position: relative; margin: 2.25rem auto 0; max-width: 29.5rem; }
+  /* Compact on-screen preview: the board is drawn at its print size and scaled
+     down as one piece, so the yellow header and the QR code are on screen
+     together. --sign-zoom is refined by fitSign() below for short windows. */
+  @media screen {
+    .sign-fit { max-width: 360px; width: 100%; margin: 1.25rem auto 0; }
+    .sign-stage { width: 29.5rem; margin: 0 auto; zoom: var(--sign-zoom, 0.7627); }
+    .sign-pole { height: 3rem; }
+  }
+  @media screen and (min-width: 1024px) {
+    .sign-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 2.5rem; align-items: start; }
+    .sign-fit { position: sticky; top: 1rem; margin-top: 0.5rem; }
+  }
+  .sign-stage::before {
+    content: ""; position: absolute; left: 50%; top: -3.5rem; width: 130%; height: 16rem; transform: translateX(-50%);
+    background: radial-gradient(closest-side, rgba(250, 204, 21, 0.16), rgba(250, 204, 21, 0.05) 55%, transparent);
+    pointer-events: none;
+  }
+  .sign-frame {
+    position: relative; padding: 11px; border-radius: 2.3rem;
+    background: linear-gradient(145deg, #8A93A2 0%, #2B313C 22%, #6C7584 45%, #1B2029 62%, #7B8493 82%, #2A303B 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.6),
+                0 0 0 1px rgba(255, 255, 255, 0.1), 0 0 70px rgba(250, 204, 21, 0.14), 0 36px 80px rgba(0, 0, 0, 0.75);
+  }
+  .sign-frame::after {   /* a thin lit seam where the frame meets the board */
+    content: ""; position: absolute; inset: 9px; border-radius: 1.95rem; pointer-events: none;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 0 18px rgba(255, 255, 255, 0.12);
+  }
+  .sign-pole { margin: 0 auto; width: 16px; height: 4.5rem; border-radius: 0 0 4px 4px; background: linear-gradient(90deg, #232933, #7B8493 45%, #2B313C 70%, #1B2029); box-shadow: 0 18px 30px rgba(0, 0, 0, 0.6); }
+  .sign-base { margin: 0 auto; width: 9rem; height: 6px; border-radius: 999px; background: radial-gradient(closest-side, rgba(255, 255, 255, 0.18), transparent); }
+
+  @media print {
+    body { background: #fff !important; }
+    main > div { padding: 0 !important; }
+    .sign-stage { margin: 0 auto !important; max-width: 28rem; }
+    .sign-stage { width: auto !important; zoom: 1 !important; }     /* full size on paper */
+    .sign-layout { display: block !important; }
+    .sign-fit { max-width: none !important; margin: 0 !important; position: static !important; }
+    .sign-stage::before, .sign-pole, .sign-base, .sign-frame::after { display: none !important; }
+    .sign-frame { padding: 0 !important; background: none !important; box-shadow: none !important; border-radius: 0 !important; }
+    #board { box-shadow: none !important; margin: 0 auto !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="sign-layout mx-auto max-w-5xl px-4 pb-16 pt-5">
+  <div class="no-print min-w-0">
+    <h1 class="text-2xl font-extrabold tracking-tight sm:text-3xl">Kerb signboard &amp; QR generator</h1>
+    <p class="gp-muted mt-1 text-sm leading-relaxed">Mount this board on the main road, 50 m before the side-lane turn. The QR opens the lane's live page with no app. Start with the printed board; a digital board with live numbers is an optional later step.</p>
+
+    <div class="gp-glass mt-4 p-4">
+    <div class="grid gap-3 sm:grid-cols-[1fr_auto]">
+      <div>
+        <label for="lane-select" class="gp-label block">Side lane</label>
+        <select id="lane-select" class="gp-input mt-1.5 w-full px-3 py-2.5 text-sm font-bold">
+          {% for item in lanes %}
+          <option value="{{ item.id }}" {% if item.id == lane.id %}selected{% endif %}>{{ item.name }} ({{ item.main_road }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="button" id="btn-print"
+              class="gp-btn gold self-end px-5 py-2.5 text-sm">Print signboard</button>
+    </div>
+
+    <div class="mt-3">
+      <label for="board-mode" class="gp-label block">Board type</label>
+      <select id="board-mode" class="gp-input mt-1.5 w-full px-3 py-2.5 text-sm font-bold">
+        <option value="print">Printed board: no hardware, QR shows the live numbers (start here)</option>
+        <option value="digital">Digital display: live numbers on the board itself (later phase)</option>
+      </select>
+    </div>
+
+    <div class="mt-3">
+      <label for="base-url" class="gp-label block">Public web address the QR should open</label>
+      <input id="base-url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+             class="gp-input mt-1.5 w-full px-3 py-2.5 font-mono text-sm">
+      <p id="base-hint" class="mt-1.5 hidden text-xs font-semibold" style="color: #FCD34D">
+        A phone cannot open "localhost". Enter this computer's network address (for example http://192.168.1.20:8000) or the public pilot domain.</p>
+    </div>
+    </div>
+
+    <p class="gp-muted mt-4 break-all font-mono text-xs">QR opens: <span id="qr-url" style="color: var(--text)"></span></p>
+    <p class="gp-muted mt-1 text-xs" id="sign-updated"></p>
+  </div>
+
+  <!-- The sign itself, in its on-screen frame -->
+  <div class="sign-fit" id="sign-fit">
+  <div class="sign-stage" id="sign-stage">
+  <div class="sign-frame">
+  <div id="board" class="mx-auto max-w-md overflow-hidden rounded-[1.75rem] border-[10px] border-slate-900 bg-white">
+    <div class="bg-black px-4 py-4 text-center">
+      <p class="text-[2rem] font-black uppercase leading-[1.05] tracking-tight text-yellow-300">AVOID MAIN-ROAD CHALLAN</p>
+      <p class="mt-1 text-lg font-extrabold leading-tight text-white">मुख्य रस्त्यावर चालान टाळा &middot; मुख्य सड़क पर चालान से बचें</p>
+    </div>
+    <div class="bg-[#0b3d91] px-4 pb-5 pt-4 text-center text-white">
+      <div class="flex items-center justify-center gap-4">
+        <span class="grid h-20 w-20 shrink-0 place-items-center rounded-xl border-4 border-white text-6xl font-black leading-none">P</span>
+        <svg viewBox="0 0 120 60" class="h-16 w-32" role="img" aria-label="Arrow pointing ahead">
+          <path d="M4 22 H74 V4 L116 30 L74 56 V38 H4 Z" fill="#ffffff"/>
+        </svg>
+      </div>
+      <p class="mt-3 text-[1.7rem] font-black uppercase leading-[1.1]">LEGAL SIDE-LANE PARKING AHEAD</p>
+      <p class="mt-1 text-lg font-extrabold leading-tight">पुढे गल्लीत कायदेशीर पार्किंग &middot; आगे गली में वैध पार्किंग</p>
+      <p class="mt-1 text-lg font-extrabold text-yellow-300">50 m &middot; {{ lane.legal_status }}</p>
+
+      <!-- Printed board: fixed text only, nothing that needs electronics -->
+      <div id="static-capacity" class="mt-4 rounded-xl bg-white px-3 py-3 text-slate-900">
+        <p class="text-2xl font-black leading-tight">
+          {% if lane.car_capacity %}{{ lane.car_capacity }} CAR{% endif %}{% if lane.car_capacity and lane.bike_capacity %} &middot; {% endif %}{% if lane.bike_capacity %}{{ lane.bike_capacity }} TWO-WHEELER{% endif %} SLOTS</p>
+        <p class="text-sm font-bold text-slate-600">Scan the code to see how many are free right now</p>
+      </div>
+
+      <!-- Digital display: live numbers -->
+      <div id="live-counts" class="mt-4 hidden grid-cols-2 gap-3 text-slate-900">
+        <div class="rounded-xl bg-white px-2 py-3">
+          <p class="text-xs font-black uppercase tracking-wide">Cars free</p>
+          <p id="sign-car" class="text-6xl font-black leading-none tabular-nums">{% if lane.car_capacity %}{{ lane.car_free }}{% else %}&ndash;{% endif %}</p>
+          <p class="text-xs font-bold text-slate-600">{% if lane.car_capacity %}of {{ lane.car_capacity }}{% else %}no car slots{% endif %}</p>
+        </div>
+        <div class="rounded-xl bg-white px-2 py-3">
+          <p class="text-xs font-black uppercase tracking-wide">Two-wheelers free</p>
+          <p id="sign-bike" class="text-6xl font-black leading-none tabular-nums">{% if lane.bike_capacity %}{{ lane.bike_free }}{% else %}&ndash;{% endif %}</p>
+          <p class="text-xs font-bold text-slate-600">{% if lane.bike_capacity %}of {{ lane.bike_capacity }}{% else %}no bike slots{% endif %}</p>
+        </div>
+      </div>
+      <p id="sign-state" class="mt-3 hidden rounded-lg bg-red-600 px-3 py-2 text-lg font-black uppercase">Lane blocked - use next lane</p>
+    </div>
+    <div class="flex items-center gap-4 px-4 py-4">
+      <div id="qr" class="h-36 w-36 shrink-0 rounded-lg border-4 border-slate-900 bg-white p-1.5" aria-label="QR code for this lane"></div>
+      <div class="min-w-0">
+        <p class="text-xl font-black uppercase leading-tight">Scan for live slots</p>
+        <p class="text-base font-extrabold leading-tight">स्कॅन करा &middot; स्कैन करें</p>
+        <p class="text-sm font-bold text-slate-700">No app. No login.</p>
+        <p class="mt-2 text-sm font-extrabold leading-snug">{{ lane.name }}</p>
+        <p class="text-xs font-semibold text-slate-600">{{ lane.width_label }} &middot; walk back {{ lane.walk_time }}</p>
+      </div>
+    </div>
+    <div class="bg-slate-900 px-4 py-2 text-center text-[11px] font-bold uppercase tracking-wide text-slate-300">
+      GullyPark Nagpur pilot &middot; signboard mockup
+    </div>
+  </div>
+  </div>
+  <div class="sign-pole no-print" aria-hidden="true"></div>
+  <div class="sign-base no-print" aria-hidden="true"></div>
+  </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  const LANE_ID = {{ lane.id }};
+  const baseInput = document.getElementById('base-url');
+  const qrBox = document.getElementById('qr');
+
+  function savedBase() {
+    try { return localStorage.getItem('gp_base_url') || ''; } catch (e) { return ''; }
+  }
+  function cleanBase(value) {
+    return String(value || '').trim().replace(/\/+$/, '');
+  }
+
+  function drawQR() {
+    const base = cleanBase(baseInput.value) || window.location.origin;
+    const url = base + '/lane/' + LANE_ID;
+    document.getElementById('qr-url').textContent = url;
+    document.getElementById('base-hint').classList.toggle('hidden', !/\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(base));
+    qrBox.innerHTML = '';
+    if (!window.QRCode) {
+      qrBox.innerHTML = '<p style="font:700 12px system-ui;padding:8px;text-align:center">QR library did not load. Reload this page.</p>';
+      return;
+    }
+    new QRCode(qrBox, { text: url, width: 320, height: 320, correctLevel: QRCode.CorrectLevel.M });
+    qrBox.removeAttribute('title');
+  }
+
+  async function refreshCounts() {
+    try {
+      const lane = await GP.api('/api/lanes/' + LANE_ID);
+      document.getElementById('sign-car').textContent = lane.car_capacity ? lane.car_free : '–';
+      document.getElementById('sign-bike').textContent = lane.bike_capacity ? lane.bike_free : '–';
+      laneBlocked = lane.is_blocked;
+      applyMode();
+      document.getElementById('sign-updated').textContent =
+        'Live counts refreshed ' + new Date().toLocaleTimeString() + ' · lane checked ' + GP.ago(lane.verified_seconds_ago);
+    } catch (e) { /* keep the last shown counts */ }
+  }
+
+  // Printed board (default) carries no live numbers, so it needs no
+  // electronics; the digital variant shows them on the board itself.
+  const modeSelect = document.getElementById('board-mode');
+  let laneBlocked = false;
+  function applyMode() {
+    const digital = modeSelect.value === 'digital';
+    const live = document.getElementById('live-counts');
+    live.classList.toggle('hidden', !digital);
+    live.classList.toggle('grid', digital);
+    document.getElementById('static-capacity').classList.toggle('hidden', digital);
+    document.getElementById('sign-state').classList.toggle('hidden', !(digital && laneBlocked));
+    fitSign();
+  }
+
+  // On-screen preview only: at most 360px wide, and never taller than the
+  // window, so the header and the QR code can be seen together. Printing
+  // ignores this (see @media print).
+  const signFit = document.getElementById('sign-fit');
+  const signStage = document.getElementById('sign-stage');
+  let signZoom = 0.7627;                       // the CSS default: 360px of 29.5rem
+  function fitSign() {
+    const rect = signStage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const naturalW = rect.width / signZoom, naturalH = rect.height / signZoom;
+    const top = signFit.getBoundingClientRect().top + window.scrollY;
+    // Beside the controls the sign starts near the top of the page; stacked
+    // under them (narrow windows) it gets a whole screen once scrolled to.
+    const room = window.innerHeight - (top < window.innerHeight * 0.4 ? top : 8) - 16;
+    const next = Math.max(0.4, Math.min(signFit.clientWidth / naturalW, room / naturalH, 1));
+    if (Math.abs(next - signZoom) < 0.004) return;
+    signZoom = next;
+    signStage.style.setProperty('--sign-zoom', next.toFixed(4));
+  }
+  window.addEventListener('resize', fitSign);
+  try {
+    if (localStorage.getItem('gp_board_mode') === 'digital') modeSelect.value = 'digital';
+  } catch (e) { /* ignore */ }
+  modeSelect.addEventListener('change', function () {
+    try { localStorage.setItem('gp_board_mode', modeSelect.value); } catch (e) { /* ignore */ }
+    applyMode();
+  });
+  applyMode();
+
+  baseInput.value = savedBase() || window.location.origin;
+  baseInput.addEventListener('input', function () {
+    try { localStorage.setItem('gp_base_url', cleanBase(baseInput.value)); } catch (e) { /* ignore */ }
+    drawQR();
+  });
+  document.getElementById('lane-select').addEventListener('change', function () {
+    window.location.href = '/signboard?lane_id=' + encodeURIComponent(this.value);
+  });
+  document.getElementById('btn-print').addEventListener('click', function () { window.print(); });
+
+  drawQR();
+  fitSign();
+  refreshCounts();
+  setInterval(refreshCounts, 5000);
+})();
+</script>
+{% endblock %}

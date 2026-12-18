@@ -1,0 +1,5 @@
+tailwind.play.js is the Tailwind CSS Play build (MIT, see LICENSE), bundled here so
+the app loads nothing from another host and works offline.
+
+One statement was removed from this copy: the console.warn that says the CDN build
+should not be used in production. Nothing else was changed.

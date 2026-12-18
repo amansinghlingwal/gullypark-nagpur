@@ -1,0 +1,9 @@
+# Pinned to the versions the test suite was run against, so an install on
+# another machine cannot silently pull a different (or tampered) release.
+fastapi==0.168.1
+uvicorn==0.57.0
+jinja2==3.1.6
+pytest==9.2.0
+httpx==0.29.0
+# Starlette's TestClient (>= 1.x) is built on httpx2 and deprecates plain httpx.
+httpx2==2.18.1

@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% block title %}Residents &amp; Shopkeepers - GullyPark Nagpur{% endblock %}
+
+{% block head %}
+<style>
+  /* Action tiles: glass, with an icon badge lit in the tile's tone */
+  .tile {
+    --tone: var(--amber); --tint: rgba(245, 158, 11, 0.14); --glow: rgba(245, 158, 11, 0.32);
+    display: flex; align-items: center; gap: 0.9rem; min-height: 4.75rem; width: 100%;
+    padding: 0.75rem 1rem; text-align: left; font-size: 1.1rem; font-weight: 800; line-height: 1.25;
+    color: var(--text); background: var(--glass); border: 1px solid var(--line); border-radius: 1.1rem;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.4); cursor: pointer;
+    transition: transform 0.12s var(--ease), border-color 0.15s, background 0.15s, box-shadow 0.2s;
+  }
+  .tile.bad { --tone: var(--crimson); --tint: rgba(244, 63, 94, 0.15); --glow: rgba(244, 63, 94, 0.38); }
+  .tile.ok { --tone: var(--emerald); --tint: rgba(16, 185, 129, 0.15); --glow: rgba(16, 185, 129, 0.36); }
+  .tile .badge {
+    flex: none; width: 3rem; height: 3rem; display: grid; place-items: center; border-radius: 0.9rem;
+    color: var(--tone); background: var(--tint); border: 1px solid var(--tone);
+    box-shadow: 0 0 22px var(--glow), inset 0 0 12px var(--tint);
+  }
+  .tile .badge svg { width: 1.6rem; height: 1.6rem; }
+  .tile .grow { flex: 1; min-width: 0; }
+  .tile .tick { flex: none; width: 1.6rem; height: 1.6rem; color: var(--emerald); opacity: 0; transform: scale(0.6); transition: opacity 0.2s, transform 0.3s var(--ease); }
+  .tile:hover { border-color: var(--tone); background: rgba(22, 27, 37, 0.92); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.4), 0 0 26px -6px var(--glow); }
+  .tile:active { transform: scale(0.975); background: rgba(28, 34, 46, 0.95); }
+  .tile.sent { border-color: var(--emerald); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.4), 0 0 30px -4px rgba(16, 185, 129, 0.45); }
+  .tile.sent .tick { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) { .tile, .tile .tick { transition: none; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-xl px-4 pb-16 pt-5">
+  <h1 class="text-2xl font-extrabold tracking-tight" data-i18n="r_title">Live or work in this lane?</h1>
+  <p class="gp-muted mt-1 text-sm" data-i18n="r_sub">Tell the lane attendant and NMC with one tap. No login.</p>
+
+  <label for="lane-select" class="gp-label mt-5 block" data-i18n="your_lane">Your lane</label>
+  <select id="lane-select" class="gp-input mt-1.5 w-full px-3 py-3.5 text-base font-bold">
+    {% for lane in lanes %}
+    <option value="{{ lane.id }}" {% if lane.id == selected_id %}selected{% endif %}>{{ lane.name }}</option>
+    {% endfor %}
+  </select>
+
+  <p class="gp-glass mt-3 px-4 py-3 text-sm" data-i18n="r_rule">Parking in this lane is managed: outside vehicles may park only in marked slots, never across gates.</p>
+
+  <p class="mt-3 min-h-[1.9rem]"><span id="open-line" class="gp-pill wrap" hidden></span></p>
+
+  <div class="mt-2 grid gap-3">
+    <button type="button" data-kind="gate_blocked" class="tile bad">
+      <span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V7l8-3.5L20 7v13"/><path d="M9 20v-8h6v8"/><path d="m3 3 18 18"/></svg></span><span class="grow" data-i18n="res_gate_blocked">Gate or shop front blocked</span><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.3 2.6 2.6 5-5.4"/></svg></span></button>
+    <button type="button" data-kind="too_crowded" class="tile warn">
+      <span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13.5 4.6 9.6A2 2 0 0 1 6.5 8.3h5a2 2 0 0 1 1.9 1.3l1.6 3.9v3.2H3v-3.2z"/><path d="M6 16.7v1.6M12 16.7v1.6"/><path d="M17 8.3h1.2a2 2 0 0 1 1.9 1.3l.9 2.2v4.9h-3"/></svg></span><span class="grow" data-i18n="res_too_crowded">Too many outside vehicles</span><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.3 2.6 2.6 5-5.4"/></svg></span></button>
+    <button type="button" data-kind="nuisance" class="tile warn">
+      <span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v4h3.2L12 18V6L7.2 10H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18.3 6.6a7.6 7.6 0 0 1 0 10.8"/></svg></span><span class="grow" data-i18n="res_nuisance">Noise or nuisance</span><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.3 2.6 2.6 5-5.4"/></svg></span></button>
+    <button type="button" data-kind="unsafe" class="tile warn">
+      <span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17.5h6"/><path d="M10 20.5h4"/><path d="M8.2 14.2a6 6 0 1 1 7.6 0c-.6.5-.8 1.1-.8 1.8H9c0-.7-.2-1.3-.8-1.8z"/></svg></span><span class="grow" data-i18n="res_unsafe">Unsafe or poor lighting</span><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.3 2.6 2.6 5-5.4"/></svg></span></button>
+    <button type="button" data-kind="all_fine" class="tile ok">
+      <span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.3 2.6 2.6 5-5.4"/></svg></span><span class="grow" data-i18n="res_all_fine">All fine today</span><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.3 2.6 2.6 5-5.4"/></svg></span></button>
+  </div>
+
+  <p class="gp-muted mt-5 text-center text-xs" data-i18n="r_foot">Problems go to the lane attendant straight away and are counted on the NMC dashboard.</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  GP.addStrings({
+    en: {
+      r_title: 'Live or work in this lane?',
+      r_sub: 'Tell the lane attendant and NMC with one tap. No login.',
+      r_rule: 'Parking in this lane is managed: outside vehicles may park only in marked slots, never across gates.',
+      r_open: 'Open problems in this lane: {n}',
+      r_none: 'No open problems in this lane.',
+      r_foot: 'Problems go to the lane attendant straight away and are counted on the NMC dashboard.',
+      r_sent: 'Sent. The attendant has been alerted.',
+      r_thanks: 'Thank you. Noted.'
+    },
+    hi: {
+      r_title: 'इस गली में रहते या काम करते हैं?',
+      r_sub: 'एक बटन दबाकर अटेंडेंट और NMC को बताएँ। लॉगिन नहीं चाहिए।',
+      r_rule: 'इस गली में पार्किंग नियंत्रित है: बाहर की गाड़ियाँ सिर्फ़ चिह्नित जगह पर खड़ी हो सकती हैं, गेट के सामने कभी नहीं।',
+      r_open: 'इस गली में खुली शिकायतें: {n}',
+      r_none: 'इस गली में कोई खुली शिकायत नहीं है।',
+      r_foot: 'शिकायत तुरंत अटेंडेंट तक पहुँचती है और NMC डैशबोर्ड पर गिनी जाती है।',
+      r_sent: 'भेज दिया। अटेंडेंट को सूचना मिल गई है।',
+      r_thanks: 'धन्यवाद। दर्ज कर लिया।'
+    },
+    mr: {
+      r_title: 'या गल्लीत राहता किंवा काम करता?',
+      r_sub: 'एक बटण दाबून अटेंडंट आणि NMC ला कळवा. लॉगिन लागत नाही.',
+      r_rule: 'या गल्लीत पार्किंग नियंत्रित आहे: बाहेरच्या गाड्या फक्त आखलेल्या जागेत उभ्या राहू शकतात, गेटसमोर कधीच नाही.',
+      r_open: 'या गल्लीतील खुल्या तक्रारी: {n}',
+      r_none: 'या गल्लीत कोणतीही खुली तक्रार नाही.',
+      r_foot: 'तक्रार लगेच अटेंडंटपर्यंत पोहोचते आणि NMC डॅशबोर्डवर मोजली जाते.',
+      r_sent: 'पाठवले. अटेंडंटला कळवले आहे.',
+      r_thanks: 'धन्यवाद. नोंद केली.'
+    }
+  });
+  const t = GP.t;
+  const select = document.getElementById('lane-select');
+  let openCount = null;
+  let sending = false;
+
+  function laneId() { return Number(select.value); }
+
+  function render() {
+    const line = document.getElementById('open-line');
+    line.hidden = openCount === null;
+    line.textContent =
+      openCount === null ? '' : (openCount > 0 ? t('r_open', { n: openCount }) : t('r_none'));
+    line.className = 'gp-pill wrap ' + (openCount > 0 ? 'warn' : 'ok');
+  }
+
+  async function load() {
+    try {
+      const lane = await GP.api('/api/lanes/' + laneId());
+      openCount = lane.resident_open;
+    } catch (e) { /* keep the last shown value */ }
+    render();
+  }
+
+  document.addEventListener('click', async function (event) {
+    const el = event.target.closest('[data-kind]');
+    if (!el || sending) return;
+    sending = true;
+    GP.buzz();
+    try {
+      const data = await GP.api('/api/lanes/' + laneId() + '/resident-feedback', 'POST', { kind: el.dataset.kind });
+      openCount = data.lane.resident_open;
+      GP.toast(t(el.dataset.kind === 'all_fine' ? 'r_thanks' : 'r_sent'), 'ok');
+      // The tapped tile shows a tick for a moment, next to the banner.
+      el.classList.add('sent');
+      setTimeout(function () { el.classList.remove('sent'); }, 1800);
+    } catch (err) {
+      GP.toast(GP.errText(err), 'error');
+    } finally {
+      sending = false;
+      render();
+    }
+  });
+
+  select.addEventListener('change', function () { openCount = null; load(); });
+  window.addEventListener('gp:lang', render);
+  // The open-problem count follows the attendant within 5 seconds, and at
+  // once when the resident comes back to the page.
+  setInterval(function () { if (!document.hidden) load(); }, 5000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
+  load();
+})();
+</script>
+{% endblock %}

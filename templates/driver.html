@@ -1,0 +1,1476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090B10">
+  <title>{% if focus_lane %}{{ focus_lane.name }} - {% endif %}GullyPark Nagpur - Find legal parking</title>
+  <!-- Three.js is the only thing loaded from the network. Every building, road,
+       lane, bay, vehicle and lamp is generated in code: no models, no map tiles. -->
+  <script type="importmap" nonce="{{ csp_nonce }}">
+    {"imports": {
+      "three": "/static/vendor/three/three.module.min.js",
+      "three/addons/": "/static/vendor/three/addons/"
+    }}
+  </script>
+  <style>
+    :root {
+      --bg: #090B10; --glass: rgba(15, 18, 26, 0.82); --line: rgba(255, 255, 255, 0.12);
+      --text: #E8EBF2; --muted: #8E97AA; --gold: #FACC15; --emerald: #10B981;
+      --amber: #F59E0B; --crimson: #F43F5E; --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overscroll-behavior: none; }   /* no pull-to-refresh, no bounce */
+    body {
+      overflow: hidden; background: var(--bg); color: var(--text);
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif;
+      -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+    }
+    button { font: inherit; color: inherit; touch-action: manipulation; cursor: pointer; }
+    a { color: inherit; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+    /* touch-action: none hands every finger gesture on the map to the camera:
+       one finger orbits, two fingers pinch, and the page never scrolls or swipes back. */
+    #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+    .glass {
+      background: var(--glass); border: 1px solid var(--line);
+      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+    }
+    /* Blurring whatever is behind a panel is redone on every frame the 3D map
+       changes. On a phone the panels are simply more opaque instead. */
+    html.gp-mobile .glass, html.gp-mobile .lane-label {
+      -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(15, 18, 26, 0.94);
+    }
+    html.gp-mobile .btn.sm { min-height: 44px; }
+    .max-w-2xl { max-width: 42rem; }
+    .rounded-2xl { border-radius: 1rem; }
+
+    /* ---- top bar -------------------------------------------------------- */
+    #top {
+      position: fixed; z-index: 20; left: 0.75rem; right: 0.75rem;
+      top: max(0.75rem, env(safe-area-inset-top));
+      display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem; border-radius: 0.9rem;
+    }
+    .wordmark { font-weight: 800; font-size: 0.82rem; letter-spacing: 0.22em; text-decoration: none; white-space: nowrap; }
+    .wordmark span { color: var(--gold); }
+    .toggle { display: flex; padding: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); }
+    .toggle button {
+      border: 0; background: transparent; border-radius: 999px; padding: 0.4rem 0.9rem; min-height: 36px;
+      font-weight: 700; font-size: 0.8rem; color: var(--muted); white-space: nowrap;
+      transition: background 0.25s var(--ease), color 0.25s var(--ease);
+    }
+    .toggle button[aria-pressed="true"] { background: var(--gold); color: #1A1300; }
+    .toggle button[disabled] { opacity: 0.4; cursor: not-allowed; }
+    #links { margin-left: auto; display: flex; align-items: center; gap: 0.2rem; }
+    #links a {
+      text-decoration: none; font-size: 0.78rem; font-weight: 600; color: var(--muted);
+      padding: 0.45rem 0.6rem; border-radius: 0.5rem; white-space: nowrap;
+    }
+    #links a:hover { color: var(--text); background: rgba(255, 255, 255, 0.07); }
+    .langs { display: flex; gap: 2px; margin-left: 0.35rem; padding-left: 0.5rem; border-left: 1px solid var(--line); }
+    .langs button { border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.25rem 0.45rem; font-size: 0.72rem; font-weight: 700; min-height: 30px; }
+    /* Small screens: the bar stays one line and scrolls sideways, so the
+       vehicle and view toggles, the other views and the languages never wrap
+       or fall off the screen. */
+    @media (max-width: 860px) {
+      #top {
+        overflow-x: auto; overflow-y: hidden; white-space: nowrap; gap: 0.5rem; padding: 0.45rem 0.6rem;
+        overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x; scrollbar-width: none;
+      }
+      #top::-webkit-scrollbar { display: none; }
+      #top > * { flex: none; }
+      #links { margin-left: 0; }
+      #links a { display: inline-flex; align-items: center; min-height: 40px; padding: 0.45rem 0.55rem; }
+      .langs button { min-height: 40px; min-width: 40px; }
+      .wordmark { font-size: 0.7rem; letter-spacing: 0.16em; }
+      .toggle button { min-height: 40px; padding: 0.4rem 0.65rem; }
+    }
+    @media (max-width: 420px) { .wordmark span { display: none; } }
+
+    /* ---- labels floating over the 3D scene ------------------------------ */
+    #labels { position: fixed; inset: 0; z-index: 5; pointer-events: none; transition: opacity 0.35s var(--ease); }
+    #labels.off { opacity: 0; }
+    #labels.off * { pointer-events: none !important; }
+    .lane-label {
+      position: absolute; left: 0; top: 0; pointer-events: auto; will-change: transform;
+      display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.35rem 0.3rem 0.7rem;
+      border-radius: 999px; background: rgba(15, 18, 26, 0.78); border: 1px solid rgba(250, 204, 21, 0.38);
+      color: var(--text); font-size: 0.74rem; font-weight: 700; white-space: nowrap;
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+      transition: border-color 0.2s, background 0.2s, opacity 0.25s;
+    }
+    .lane-label .ct { min-width: 1.7rem; padding: 0.1rem 0.45rem; border-radius: 999px; text-align: center; font-variant-numeric: tabular-nums; color: #04130D; background: var(--emerald); }
+    .lane-label.amber .ct { background: var(--amber); }
+    .lane-label.red .ct { background: var(--crimson); color: #fff; }
+    .lane-label.dim { opacity: 0.45; border-color: var(--line); }
+    .lane-label.hot, .lane-label:hover { border-color: var(--gold); background: rgba(40, 32, 8, 0.9); }
+    .road-label {
+      position: absolute; left: 0; top: 0; will-change: transform; white-space: nowrap;
+      font-size: 0.62rem; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase;
+      color: #FDA4AF; text-shadow: 0 1px 6px #000, 0 0 14px rgba(244, 63, 94, 0.6);
+    }
+
+    /* ---- hover tooltip --------------------------------------------------- */
+    #tooltip {
+      position: fixed; left: 0; top: 0; z-index: 30; pointer-events: none; max-width: 17rem;
+      padding: 0.6rem 0.75rem; border-radius: 0.8rem; opacity: 0; transition: opacity 0.16s ease-out; will-change: transform;
+    }
+    #tooltip.show { opacity: 1; }
+    #tooltip .tt-name { margin: 0; font-weight: 800; font-size: 0.82rem; line-height: 1.25; }
+    #tooltip .tt-free { margin: 0.25rem 0 0; font-size: 0.8rem; color: #C9D0DD; font-variant-numeric: tabular-nums; }
+    #tooltip .tt-free b { color: #6EE7B7; }
+    #tooltip .tt-badges { margin: 0.4rem 0 0; display: flex; flex-wrap: wrap; gap: 0.25rem; }
+    #tooltip .tt-bay { margin: 0.45rem 0 0; padding-top: 0.4rem; border-top: 1px solid var(--line); font-size: 0.78rem; font-weight: 700; color: var(--gold); }
+    #tooltip .tt-road { margin: 0; font-size: 0.78rem; font-weight: 600; color: #FECDD3; }
+
+    /* ---- badges, buttons -------------------------------------------------- */
+    .badge { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700; white-space: nowrap; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); }
+    .badge.legal { color: #6EE7B7; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.1); }
+    .badge.width { color: #BAE6FD; border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); }
+    .badge.walk { color: #FCD34D; border-color: rgba(250, 204, 21, 0.42); background: rgba(250, 204, 21, 0.1); }
+    /* Nagpur Metro Park & Ride feeder. Long, so it may wrap on a phone. */
+    .badge.metro { color: #A5F3FC; border-color: rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.1); white-space: normal; line-height: 1.25; }
+    .btn .ico { width: 1.1em; height: 1.1em; flex: none; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; min-height: 44px;
+      padding: 0.55rem 0.9rem; border-radius: 0.75rem; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06);
+      font-weight: 700; font-size: 0.82rem; text-decoration: none; text-align: center; line-height: 1.2;
+      transition: background 0.2s, border-color 0.2s, transform 0.12s;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.11); }
+    .btn:active { transform: scale(0.98); }
+    .btn.sm { min-height: 36px; padding: 0.35rem 0.7rem; font-size: 0.76rem; }
+    .btn.gold { background: var(--gold); border-color: var(--gold); color: #1A1300; font-weight: 800; font-size: 0.95rem; box-shadow: 0 6px 24px rgba(250, 204, 21, 0.28); }
+    .btn.gold:hover { background: #FDE047; }
+    .btn.gold[disabled] { background: #3A3F4B; border-color: #3A3F4B; color: #8E97AA; box-shadow: none; cursor: not-allowed; }
+    .btn.danger { color: #FDA4AF; border-color: rgba(244, 63, 94, 0.4); }
+    .btn.wa { color: #86EFAC; border-color: rgba(34, 197, 94, 0.45); }
+    .btn.wa:hover { background: rgba(34, 197, 94, 0.12); }
+    .btn[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); background: rgba(250, 204, 21, 0.1); }
+
+    /* ---- bottom dock ------------------------------------------------------ */
+    #dock {
+      position: fixed; z-index: 20; left: 50%; transform: translateX(-50%);
+      bottom: max(0.75rem, env(safe-area-inset-bottom)); width: calc(100vw - 1.5rem);
+      overflow: hidden; transition: height 0.42s var(--ease);
+    }
+    #dock-inner { padding: 0.85rem 1rem 0.9rem; }
+    #dock.morph #dock-inner { animation: dock-in 0.42s var(--ease) both; }
+    @keyframes dock-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+    #dock h2 { margin: 0.5rem 0 0; font-size: 1rem; font-weight: 800; line-height: 1.25; }
+    #dock p { margin: 0; }
+    .hint { margin-top: 0.55rem !important; font-size: 0.74rem; color: var(--muted); text-align: center; }
+    .ov { display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; }
+    .total { display: flex; align-items: center; gap: 0.6rem; }
+    .total .num { font-size: 2.3rem; font-weight: 900; line-height: 1; color: #6EE7B7; font-variant-numeric: tabular-nums; }
+    .total .lbl { font-size: 0.78rem; font-weight: 700; line-height: 1.25; }
+    .total .lbl small { display: block; font-weight: 500; color: var(--muted); font-size: 0.72rem; }
+    .pills { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-left: auto; }
+    .pill { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 40px; padding: 0.35rem 0.5rem 0.35rem 0.8rem; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); font-size: 0.76rem; font-weight: 700; white-space: nowrap; }
+    .pill:hover { border-color: var(--gold); }
+    .pill b { min-width: 1.6rem; padding: 0.05rem 0.4rem; border-radius: 999px; background: rgba(16, 185, 129, 0.18); color: #6EE7B7; font-variant-numeric: tabular-nums; }
+    .legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 0.2rem 0.9rem; margin-top: 0.4rem; font-size: 0.68rem; color: var(--muted); }
+    .legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+    .legend i { width: 0.6rem; height: 0.6rem; border-radius: 2px; display: inline-block; }
+    .dk-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+    .bay-id { padding: 0.25rem 0.7rem; border-radius: 0.5rem; border: 1px dashed var(--line); font-size: 0.74rem; font-weight: 800; letter-spacing: 0.08em; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .bay-id.on { border: 1px solid var(--gold); color: #1A1300; background: var(--gold); }
+    .meta { margin-top: 0.15rem !important; font-size: 0.8rem; color: #C3CAD8; }
+    .meta b { color: var(--text); font-variant-numeric: tabular-nums; }
+    .dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; margin-right: 0.4rem; background: var(--emerald); }
+    .dot.amber { background: var(--amber); } .dot.red { background: var(--crimson); }
+    .badges { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.5rem; }
+    .trust { margin-top: 0.4rem !important; font-size: 0.72rem; font-weight: 600; color: #6EE7B7; }
+    .trust.warn { color: #FCD34D; } .trust.bad { color: #FDA4AF; }
+    .row { display: grid; gap: 0.45rem; margin-top: 0.65rem; }
+    .row.c2 { grid-template-columns: 1fr 1fr; } .row.c3 { grid-template-columns: repeat(3, 1fr); }
+    .cta { width: 100%; margin-top: 0.5rem; min-height: 56px; flex-direction: column; gap: 0.1rem; line-height: 1.15; }
+    .cta small { font-size: 0.7rem; font-weight: 600; opacity: 0.72; font-variant-numeric: tabular-nums; }
+    .trust .live { margin-left: 0.2rem; font-weight: 500; color: var(--muted); }
+    .why { margin-top: 0.35rem !important; font-size: 0.7rem; color: var(--muted); text-align: center; }
+    .lockbar { display: flex; align-items: baseline; justify-content: center; gap: 0.5rem; font-weight: 900; letter-spacing: 0.1em; color: var(--gold); font-size: 0.88rem; }
+    .lockbar b { font-size: 1.55rem; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+    .progress { height: 4px; margin-top: 0.45rem; border-radius: 999px; background: rgba(250, 204, 21, 0.16); overflow: hidden; }
+    .progress i { display: block; height: 100%; background: var(--gold); border-radius: 999px; transition: width 1s linear; }
+    .held-lane { margin-top: 0.5rem !important; text-align: center; font-size: 0.82rem; font-weight: 700; }
+    .held-lane span { color: var(--gold); letter-spacing: 0.06em; }
+    .help { margin-top: 0.3rem !important; font-size: 0.74rem; color: var(--muted); text-align: center; }
+    .survey { margin-top: 0.65rem; padding: 0.6rem; border-radius: 0.75rem; background: rgba(255, 255, 255, 0.05); }
+    .survey p { font-size: 0.78rem; font-weight: 700; }
+
+    /* Street-Level Preview: the dock folds into one floating row, so the
+       sightline down the lane stays clear. */
+    #dock.compact #dock-inner { padding: 0.45rem 0.5rem; overflow: visible; }
+    .street-bar { display: flex; align-items: center; gap: 0.5rem; }
+    .street-bar .btn { flex: none; white-space: nowrap; }
+    .street-bar .btn.gold { padding-inline: 1.1rem; font-size: 0.86rem; }
+    .street-bar .sb-mid { flex: 1; min-width: 0; text-align: center; line-height: 1.25; }
+    .street-bar .sb-lane { display: block; font-size: 0.82rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .street-bar .sb-bay { display: block; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.06em; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .street-bar .sb-bay.on { color: var(--gold); }
+    @media (max-width: 480px) {
+      .street-bar { gap: 0.35rem; }
+      .street-bar .btn, .street-bar .btn.gold { padding-inline: 0.6rem; font-size: 0.76rem; }
+    }
+    @media (max-width: 560px) {
+      .row.c3 { grid-template-columns: 1fr 1fr; } .row.c3 > :first-child { grid-column: 1 / -1; }
+      .pills { margin-left: 0; } .total .num { font-size: 1.9rem; }
+      #dock h2 { font-size: 0.92rem; }
+    }
+
+    /* Phones in portrait: the dock is compact and never taller than 45% of the
+       screen including its bottom gap, so at least 55% of the map stays in view. */
+    @media (max-width: 639px) {
+      #dock {
+        bottom: max(0.5rem, env(safe-area-inset-bottom)); width: calc(100vw - 1rem);
+        max-height: calc(45vh - max(0.5rem, env(safe-area-inset-bottom)));
+        max-height: calc(45dvh - max(0.5rem, env(safe-area-inset-bottom)));
+      }
+      #dock-inner { max-height: inherit; overflow-y: auto; overscroll-behavior: contain; padding: 0.6rem 0.7rem 0.65rem; }
+      #dock h2 { margin-top: 0.35rem; }
+      #dock .badges { margin-top: 0.35rem; }
+      #dock .row { margin-top: 0.45rem; }
+      #dock .cta { min-height: 50px; margin-top: 0.4rem; }
+      #dock .why, #dock .legend { display: none; }
+      .road-label { display: none; }                      /* too crowded from the air */
+      .lane-label .nm { max-width: 46vw; overflow: hidden; text-overflow: ellipsis; }
+    }
+
+    /* ---- Lite List: quick-park cards (what a phone opens on) ------------------ */
+    #lite { display: none; }
+    body.lite #lite {
+      display: block; position: fixed; inset: 0; z-index: 4; overflow-y: auto; overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch; background: var(--bg);
+      padding: calc(max(0.75rem, env(safe-area-inset-top)) + 4.5rem) 0.75rem calc(1.25rem + env(safe-area-inset-bottom));
+    }
+    body.lite #scene, body.lite #labels, body.lite #veil, body.lite #dock, body.lite #tooltip, body.lite #slow { display: none; }
+    #lite-inner { max-width: 42rem; margin: 0 auto; display: grid; gap: 0.7rem; }
+    #lite p { margin: 0; }
+    .lcard { padding: 0.85rem 0.9rem 0.9rem; border-radius: 1rem; border: 1px solid var(--line); background: #11151E; }
+    .lcard.focus { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
+    .lcard.off { opacity: 0.55; }
+    .lcard.held { border-color: rgba(250, 204, 21, 0.55); background: #17150C; }
+    .lcard h2 { margin: 0; font-size: 1rem; font-weight: 800; line-height: 1.25; }
+    .lc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+    .lc-name { min-width: 0; }
+    .lc-count { flex: none; text-align: right; line-height: 1; color: #6EE7B7; }
+    .lc-count.amber { color: #FCD34D; } .lc-count.red { color: #FDA4AF; }
+    .lc-count b { display: block; font-size: 2rem; font-weight: 900; font-variant-numeric: tabular-nums; }
+    .lc-count b.na { padding-top: 0.3rem; font-size: 0.8rem; letter-spacing: 0.04em; white-space: nowrap; }
+    .lc-count small { display: block; margin-top: 0.15rem; font-size: 0.7rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+    .btn.big { width: 100%; min-height: 52px; margin-top: 0.65rem; }
+    .lcard .row .btn { min-height: 48px; }
+    .lcard .row .btn.big { margin-top: 0; }
+    .btn.explore {
+      width: 100%; min-height: 54px; font-size: 0.95rem; color: var(--gold);
+      border-color: rgba(250, 204, 21, 0.55); background: rgba(250, 204, 21, 0.08);
+    }
+    .lite-total { padding: 0.15rem 0.2rem 0; }
+    .lite-note { margin: 0 !important; }
+
+    /* ---- "3D is slow" offer -------------------------------------------------- */
+    #slow {
+      position: fixed; z-index: 25; left: 50%; transform: translateX(-50%);
+      top: calc(max(0.75rem, env(safe-area-inset-top)) + 4.5rem); max-width: calc(100vw - 1.5rem);
+      display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.55rem 0.5rem 0.9rem; border-radius: 0.9rem;
+      font-size: 0.8rem; font-weight: 700;
+    }
+    #slow[hidden] { display: none; }
+    #slow .btn { min-height: 44px; font-size: 0.78rem; white-space: nowrap; box-shadow: none; flex: none; }
+    @media (max-width: 639px) {
+      #slow { left: 0.5rem; right: 0.5rem; transform: none; max-width: none; top: calc(max(0.75rem, env(safe-area-inset-top)) + 7.6rem); }
+      #slow span { flex: 1; }
+    }
+
+    /* ---- toast, loading veil, no-3D fallback ------------------------------- */
+    #toast {
+      position: fixed; z-index: 40; left: 50%; top: 4.6rem; transform: translate(-50%, -12px);
+      max-width: calc(100vw - 2rem); padding: 0.6rem 1rem; border-radius: 0.75rem; font-size: 0.82rem; font-weight: 700; text-align: center;
+      background: rgba(15, 18, 26, 0.94); border: 1px solid var(--line); opacity: 0; pointer-events: none;
+      transition: opacity 0.25s, transform 0.3s var(--ease);
+    }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    #toast.ok { border-color: rgba(16, 185, 129, 0.6); color: #A7F3D0; }
+    #toast.error { border-color: rgba(244, 63, 94, 0.6); color: #FECDD3; }
+    /* Lite List: the "BAY LOCKED" / "PARKED" banner sits right under the
+       header, so the toast rises from the bottom instead of covering it. */
+    body.lite #toast { top: auto; bottom: max(1.1rem, env(safe-area-inset-bottom)); transform: translate(-50%, 12px); background: rgb(15, 18, 26); }
+    body.lite #toast.show { transform: translate(-50%, 0); }
+    #veil {
+      position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: var(--bg);
+      color: var(--muted); font-size: 0.78rem; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase;
+      transition: opacity 0.7s ease-out; pointer-events: none;
+    }
+    #veil.gone { opacity: 0; }
+    body.no3d #scene, body.no3d #labels { display: none; }     /* no WebGL: the Lite List takes over */
+    @media (prefers-reduced-motion: reduce) {
+      #dock, #dock.morph #dock-inner, #toast, #veil { transition: none; animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <h1 class="sr-only" data-i18n="sr_h1">Find legal side-lane parking in Nagpur</h1>
+  <canvas id="scene" tabindex="-1" aria-label="3D map of Nagpur side lanes with live parking bays"></canvas>
+  <div id="veil" data-i18n="loading">Building the city...</div>
+  <div id="labels" aria-label="Side lanes with parking"></div>
+
+  <header id="top" class="glass">
+    <a class="wordmark" href="/">GULLYPARK <span>NAGPUR</span></a>
+    <div class="toggle" role="group" aria-label="Choose your vehicle">
+      <button type="button" data-action="vehicle" data-vehicle="car" id="btn-car" data-i18n="toggle_car">Car</button>
+      <button type="button" data-action="vehicle" data-vehicle="bike" id="btn-bike" data-i18n="toggle_bike">Two-Wheeler</button>
+    </div>
+    <div class="toggle" role="group" aria-label="Choose view">
+      <button type="button" data-action="view" data-view="lite" id="btn-lite" data-i18n="view_lite">Lite List</button>
+      <button type="button" data-action="view" data-view="3d" id="btn-3d" data-i18n="view_3d">3D View</button>
+    </div>
+    <nav id="links" aria-label="Other views">
+      <a href="/attendant" data-i18n="link_attendant">Attendant</a>
+      <a href="/admin" data-i18n="link_admin">NMC Admin</a>
+      <a href="/signboard{% if focus_lane %}?lane_id={{ focus_lane.id }}{% endif %}" id="sign-link" data-i18n="link_sign">QR Signboard</a>
+      <a href="/resident{% if focus_lane %}?lane_id={{ focus_lane.id }}{% endif %}" id="resident-link" data-i18n="link_resident">Resident</a>
+      <span class="langs" role="group" aria-label="Language">
+        <button type="button" data-lang="en">EN</button>
+        <button type="button" data-lang="hi">हिंदी</button>
+        <button type="button" data-lang="mr">मराठी</button>
+      </span>
+    </nav>
+  </header>
+
+  <main id="lite" aria-label="Quick-park list of lanes"><div id="lite-inner"></div></main>
+
+  <div id="slow" class="glass" role="status" hidden>
+    <span data-i18n="slow_msg">3D is running slowly on this phone.</span>
+    <button type="button" class="btn sm gold" data-action="view" data-view="lite" data-i18n="slow_btn">Switch to Lite List</button>
+    <button type="button" class="btn sm" data-action="slow-dismiss" aria-label="Dismiss">&times;</button>
+  </div>
+
+  <div id="tooltip" class="glass" role="tooltip"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <section id="dock" class="glass max-w-2xl rounded-2xl" aria-label="Parking controls">
+    <div id="dock-inner"></div>
+  </section>
+
+  {% include "_gp.html" %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  const FOCUS_ID = {{ focus_lane.id if focus_lane else "null" }};
+  const HOLD_SECONDS = {{ hold_seconds }};
+  let lanes = {{ lanes | tojson }};
+
+  GP.addStrings({
+    en: {
+      sr_h1: 'Find legal side-lane parking in Nagpur',
+      toggle_car: 'Car', toggle_bike: 'Two-Wheeler',
+      link_attendant: 'Attendant', link_admin: 'NMC Admin', link_sign: 'QR Signboard', link_resident: 'Resident',
+      loading: 'Building the city...',
+      fb_3d: '3D view could not load on this device. Pick a lane from the list.',
+      total_free: 'free {v} bays', total_sub: 'in {k} legal side lanes',
+      hint_overview: 'Tap a glowing lane to see its bays',
+      hint_lane: 'Tap a green bay to choose it',
+      hint_street: 'Drag to look around. Scroll to move along the lane.',
+      lg_free: 'Free bay', lg_taken: 'Occupied', lg_pick: 'Your pick', lg_road: 'Choked main road',
+      back_overview: 'Back to Overview', back_lane: 'Back to Lane',
+      bay_id: 'BAY {id}', bay_any: 'Any free bay',
+      off_road: 'off {road}', free_word: 'free',
+      st_not_for: 'Not for {v}s', st_blocked: 'Blocked right now', st_full: 'Full',
+      st_reported: 'Reported full - being checked', st_filling: 'Filling fast', st_ok: 'Space available',
+      tr_blocked: 'Attendant marked this lane blocked',
+      tr_reported: 'A driver reported a problem - attendant is checking',
+      tr_stale: 'Last checked {when} - count may be out of date',
+      tr_ok: 'Checked by lane attendant {when}',
+      street_btn: 'Street-Level Preview',
+      view_lite: 'Lite List', view_3d: '3D View', explore_3d: 'Explore in 3D Map',
+      lite_hold: 'Hold Spot (10 Min) & Navigate',
+      slow_msg: '3D is running slowly on this phone.', slow_btn: 'Switch to Lite List',
+      t_gpu_lost: 'The phone paused the 3D view. Showing the list instead.',
+      t_gpu_wait: 'The 3D view is restarting. Try again in a moment.',
+      lbl_2w: '2W Only', bc_avail: 'BAYS AVAILABLE', live_tag: '(Live Update)', cta_sub: '{n} bays ready', cta_bay: 'Bay {id} ready',
+      hold_btn: 'Hold Bay (10 Min) & Navigate →',
+      why_two_wheeler: 'This lane is for two-wheelers only',
+      why_blocked: 'Lane blocked - try another lane',
+      why_full: 'Lane full - try another lane',
+      note_bays: 'The free count is kept by the lane attendant. Which bay is empty is a guide.',
+      report_btn: 'Report Full', rep_full: 'It is full', rep_blocked: 'It is blocked', cancel: 'Cancel',
+      lock_a: 'BAY LOCKED', lock_b: 'REMAINING',
+      b_nav: 'Open Google Maps', b_confirm: 'Confirm Parked', b_release: 'Release Bay',
+      street_hold: 'Hold Bay →', share_wa: 'Share on WhatsApp',
+      wa_intro: 'I have a parking bay on hold in Nagpur (GullyPark).',
+      wa_lane: 'Lane: {name}', wa_bay: 'Bay: {id}', wa_legal: 'Parking status: {s}',
+      wa_until: 'Held until {time}', wa_map: 'Directions: {url}',
+      b_parked: 'PARKED',
+      b_parked_help: 'Walk back to the main road: {t}. Please do not block gates or shop fronts. Tap Release Bay when you drive away.',
+      sv_q: 'Before GullyPark, how long did parking here usually take you?',
+      sv_lt5: 'Under 5 min', sv_5to10: '5-10 min', sv_10to20: '10-20 min', sv_gt20: 'Over 20 min',
+      t_survey: 'Thank you. This helps the city measure the pilot.',
+      t_held_open: 'Bay held for 10 minutes. Opening directions.',
+      t_held_tap: 'Bay held for 10 minutes. Tap Open Google Maps for directions.',
+      t_parked: 'Parked. Thank you for keeping the main road clear.',
+      t_released: 'Bay released for the next driver.',
+      t_reported: 'Thanks. The lane attendant has been alerted.',
+      t_expired: 'Your 10-minute hold ran out. The bay was released.',
+      t_gone: 'Your bay was released.',
+      t_bay_gone: 'That bay was just taken. Pick another.',
+      t_focus: 'You scanned the signboard for this lane.',
+      err_bay_taken: 'That bay was just taken. Pick another.',
+      err_bad_bay: 'That bay does not exist in this lane.',
+      tip_cars: 'Cars', tip_bikes: 'Bikes',
+      tip_dive: 'Click to see the bays',
+      tip_bay_free: 'Free - click to choose', tip_bay_taken: 'Occupied',
+      tip_bay_held: 'Held by another driver', tip_bay_mine: 'Your bay',
+      tip_bay_picked: 'Your pick - click again to undo',
+      tip_bay_switch: 'Switch vehicle type to pick this bay',
+      tip_road: '{road} - choked at peak hours. Kerb parking gets a challan.'
+    },
+    hi: {
+      sr_h1: 'नागपुर की गलियों में वैध पार्किंग खोजें',
+      toggle_car: 'कार', toggle_bike: 'दोपहिया',
+      link_attendant: 'अटेंडेंट', link_admin: 'NMC एडमिन', link_sign: 'QR बोर्ड', link_resident: 'निवासी',
+      loading: 'शहर बन रहा है...',
+      fb_3d: 'इस फ़ोन पर 3D दृश्य नहीं खुला। सूची से गली चुनें।',
+      total_free: '{v} के लिए खाली जगह', total_sub: '{k} वैध गलियों में',
+      hint_overview: 'जगह देखने के लिए चमकती गली पर टैप करें',
+      hint_lane: 'हरी जगह पर टैप करके उसे चुनें',
+      hint_street: 'चारों ओर देखने के लिए खींचें। गली में आगे जाने के लिए स्क्रॉल करें।',
+      lg_free: 'खाली जगह', lg_taken: 'भरी हुई', lg_pick: 'आपकी पसंद', lg_road: 'जाम वाली मुख्य सड़क',
+      back_overview: 'पूरा नक्शा', back_lane: 'गली पर वापस',
+      bay_id: 'जगह {id}', bay_any: 'कोई भी खाली जगह',
+      off_road: '{road} के पास', free_word: 'खाली',
+      st_not_for: '{v} के लिए नहीं', st_blocked: 'अभी बंद है', st_full: 'भरी हुई',
+      st_reported: 'भरी होने की शिकायत - जाँच हो रही है', st_filling: 'जल्दी भर रही है', st_ok: 'जगह उपलब्ध',
+      tr_blocked: 'अटेंडेंट ने गली बंद बताई है',
+      tr_reported: 'एक चालक ने समस्या बताई - अटेंडेंट जाँच रहा है',
+      tr_stale: 'आख़िरी जाँच {when} - गिनती पुरानी हो सकती है',
+      tr_ok: 'अटेंडेंट ने जाँचा: {when}',
+      street_btn: 'सड़क से गली देखें',
+      view_lite: 'सूची', view_3d: '3D नक्शा', explore_3d: '3D नक्शे में देखें',
+      lite_hold: 'जगह रोकें (10 मिनट) और रास्ता देखें',
+      slow_msg: 'इस फ़ोन पर 3D धीमा चल रहा है।', slow_btn: 'सूची पर जाएँ',
+      t_gpu_lost: 'फ़ोन ने 3D दृश्य रोक दिया। सूची दिखा रहे हैं।',
+      t_gpu_wait: '3D दृश्य फिर शुरू हो रहा है। थोड़ी देर में कोशिश करें।',
+      lbl_2w: 'सिर्फ़ दोपहिया', bc_avail: 'जगहें खाली', live_tag: '(लाइव अपडेट)', cta_sub: '{n} जगहें तैयार', cta_bay: 'जगह {id} तैयार',
+      hold_btn: 'जगह रोकें (10 मिनट) और रास्ता देखें →',
+      why_two_wheeler: 'यह गली सिर्फ़ दोपहिया के लिए है',
+      why_blocked: 'गली बंद है - दूसरी गली देखें',
+      why_full: 'गली भरी है - दूसरी गली देखें',
+      note_bays: 'खाली जगहों की गिनती अटेंडेंट रखता है। कौन-सी जगह खाली है, यह सिर्फ़ अंदाज़ा है।',
+      report_btn: 'भरी होने की सूचना दें', rep_full: 'भरी हुई है', rep_blocked: 'बंद है', cancel: 'रद्द करें',
+      lock_a: 'जगह रोकी गई', lock_b: 'बाकी',
+      b_nav: 'Google Maps खोलें', b_confirm: 'गाड़ी लगा दी', b_release: 'जगह छोड़ें',
+      street_hold: 'जगह रोकें →', share_wa: 'WhatsApp पर भेजें',
+      wa_intro: 'मैंने नागपुर में पार्किंग की जगह रोकी है (GullyPark)।',
+      wa_lane: 'गली: {name}', wa_bay: 'जगह: {id}', wa_legal: 'पार्किंग की स्थिति: {s}',
+      wa_until: '{time} तक रोकी गई है', wa_map: 'रास्ता: {url}',
+      b_parked: 'गाड़ी खड़ी है',
+      b_parked_help: 'मुख्य सड़क तक पैदल: {t}। कृपया किसी का गेट या दुकान न रोकें। जाते समय "जगह छोड़ें" दबाएँ।',
+      sv_q: 'GullyPark से पहले यहाँ पार्किंग ढूँढने में आम तौर पर कितना समय लगता था?',
+      sv_lt5: '5 मिनट से कम', sv_5to10: '5-10 मिनट', sv_10to20: '10-20 मिनट', sv_gt20: '20 मिनट से ज़्यादा',
+      t_survey: 'धन्यवाद। इससे शहर को पायलट का असर नापने में मदद मिलती है।',
+      t_held_open: 'जगह 10 मिनट के लिए रोकी गई। रास्ता खुल रहा है।',
+      t_held_tap: 'जगह 10 मिनट के लिए रोकी गई। रास्ते के लिए "Google Maps खोलें" दबाएँ।',
+      t_parked: 'गाड़ी लग गई। मुख्य सड़क खाली रखने के लिए धन्यवाद।',
+      t_released: 'जगह अगले चालक के लिए खाली कर दी गई।',
+      t_reported: 'धन्यवाद। अटेंडेंट को सूचना दे दी गई है।',
+      t_expired: 'आपके 10 मिनट पूरे हो गए। जगह छोड़ दी गई।',
+      t_gone: 'आपकी जगह छोड़ दी गई।',
+      t_bay_gone: 'वह जगह अभी-अभी भर गई। दूसरी चुनें।',
+      t_focus: 'आपने इस गली का बोर्ड स्कैन किया है।',
+      err_bay_taken: 'वह जगह अभी-अभी भर गई। दूसरी चुनें।',
+      err_bad_bay: 'इस गली में ऐसी कोई जगह नहीं है।',
+      tip_cars: 'कार', tip_bikes: 'दोपहिया',
+      tip_dive: 'जगह देखने के लिए क्लिक करें',
+      tip_bay_free: 'खाली - चुनने के लिए क्लिक करें', tip_bay_taken: 'भरी हुई',
+      tip_bay_held: 'किसी और चालक ने रोकी है', tip_bay_mine: 'आपकी जगह',
+      tip_bay_picked: 'आपकी पसंद - हटाने के लिए दोबारा क्लिक करें',
+      tip_bay_switch: 'यह जगह चुनने के लिए गाड़ी का प्रकार बदलें',
+      tip_road: '{road} - भीड़ के समय जाम। किनारे गाड़ी लगाने पर चालान।'
+    },
+    mr: {
+      sr_h1: 'नागपूरच्या गल्ल्यांमध्ये कायदेशीर पार्किंग शोधा',
+      toggle_car: 'कार', toggle_bike: 'दुचाकी',
+      link_attendant: 'अटेंडंट', link_admin: 'NMC ॲडमिन', link_sign: 'QR बोर्ड', link_resident: 'रहिवासी',
+      loading: 'शहर तयार होत आहे...',
+      fb_3d: 'या फोनवर 3D दृश्य उघडले नाही. यादीतून गल्ली निवडा.',
+      total_free: '{v}साठी रिकाम्या जागा', total_sub: '{k} कायदेशीर गल्ल्यांमध्ये',
+      hint_overview: 'जागा पाहण्यासाठी उजळलेल्या गल्लीवर टॅप करा',
+      hint_lane: 'हिरव्या जागेवर टॅप करून ती निवडा',
+      hint_street: 'आजूबाजूला पाहण्यासाठी ओढा. गल्लीत पुढे जाण्यासाठी स्क्रोल करा.',
+      lg_free: 'रिकामी जागा', lg_taken: 'भरलेली', lg_pick: 'तुमची निवड', lg_road: 'कोंडीचा मुख्य रस्ता',
+      back_overview: 'पूर्ण नकाशा', back_lane: 'गल्लीकडे परत',
+      bay_id: 'जागा {id}', bay_any: 'कोणतीही रिकामी जागा',
+      off_road: '{road} जवळ', free_word: 'रिकाम्या',
+      st_not_for: '{v}साठी नाही', st_blocked: 'आत्ता बंद आहे', st_full: 'भरलेली',
+      st_reported: 'भरल्याची तक्रार - तपासणी सुरू', st_filling: 'लवकर भरत आहे', st_ok: 'जागा उपलब्ध',
+      tr_blocked: 'अटेंडंटने गल्ली बंद असल्याचे सांगितले',
+      tr_reported: 'एका चालकाने अडचण कळवली - अटेंडंट तपासत आहे',
+      tr_stale: 'शेवटची तपासणी {when} - आकडा जुना असू शकतो',
+      tr_ok: 'अटेंडंटने तपासले: {when}',
+      street_btn: 'रस्त्यावरून गल्ली पहा',
+      view_lite: 'यादी', view_3d: '3D नकाशा', explore_3d: '3D नकाशात पहा',
+      lite_hold: 'जागा राखा (10 मिनिटे) आणि रस्ता पहा',
+      slow_msg: 'या फोनवर 3D हळू चालत आहे.', slow_btn: 'यादीवर जा',
+      t_gpu_lost: 'फोनने 3D दृश्य थांबवले. यादी दाखवत आहोत.',
+      t_gpu_wait: '3D दृश्य पुन्हा सुरू होत आहे. थोड्या वेळाने प्रयत्न करा.',
+      lbl_2w: 'फक्त दुचाकी', bc_avail: 'जागा रिकाम्या', live_tag: '(लाइव्ह अपडेट)', cta_sub: '{n} जागा तयार', cta_bay: 'जागा {id} तयार',
+      hold_btn: 'जागा राखा (10 मिनिटे) आणि रस्ता पहा →',
+      why_two_wheeler: 'ही गल्ली फक्त दुचाकींसाठी आहे',
+      why_blocked: 'गल्ली बंद आहे - दुसरी गल्ली पहा',
+      why_full: 'गल्ली भरली आहे - दुसरी गल्ली पहा',
+      note_bays: 'रिकाम्या जागांचा आकडा अटेंडंट ठेवतो. कोणती जागा रिकामी आहे हा फक्त अंदाज आहे.',
+      report_btn: 'भरल्याचे कळवा', rep_full: 'भरलेली आहे', rep_blocked: 'बंद आहे', cancel: 'रद्द करा',
+      lock_a: 'जागा राखली', lock_b: 'बाकी',
+      b_nav: 'Google Maps उघडा', b_confirm: 'गाडी लावली', b_release: 'जागा सोडा',
+      street_hold: 'जागा राखा →', share_wa: 'WhatsApp वर पाठवा',
+      wa_intro: 'मी नागपूरमध्ये पार्किंगची जागा राखली आहे (GullyPark).',
+      wa_lane: 'गल्ली: {name}', wa_bay: 'जागा: {id}', wa_legal: 'पार्किंगची स्थिती: {s}',
+      wa_until: '{time} पर्यंत राखली आहे', wa_map: 'रस्ता: {url}',
+      b_parked: 'गाडी उभी आहे',
+      b_parked_help: 'मुख्य रस्त्यापर्यंत चालत: {t}. कृपया कोणाचे गेट किंवा दुकान अडवू नका. निघताना "जागा सोडा" दाबा.',
+      sv_q: 'GullyPark आधी इथे पार्किंग शोधायला साधारण किती वेळ लागायचा?',
+      sv_lt5: '5 मिनिटांपेक्षा कमी', sv_5to10: '5-10 मिनिटे', sv_10to20: '10-20 मिनिटे', sv_gt20: '20 मिनिटांपेक्षा जास्त',
+      t_survey: 'धन्यवाद. यामुळे शहराला पायलटचा परिणाम मोजायला मदत होते.',
+      t_held_open: 'जागा 10 मिनिटांसाठी राखली. रस्ता उघडत आहे.',
+      t_held_tap: 'जागा 10 मिनिटांसाठी राखली. रस्त्यासाठी "Google Maps उघडा" दाबा.',
+      t_parked: 'गाडी लावली. मुख्य रस्ता मोकळा ठेवल्याबद्दल धन्यवाद.',
+      t_released: 'जागा पुढच्या चालकासाठी मोकळी केली.',
+      t_reported: 'धन्यवाद. अटेंडंटला कळवले आहे.',
+      t_expired: 'तुमची 10 मिनिटे संपली. जागा सोडण्यात आली.',
+      t_gone: 'तुमची जागा सोडण्यात आली.',
+      t_bay_gone: 'ती जागा आत्ताच भरली. दुसरी निवडा.',
+      t_focus: 'तुम्ही या गल्लीचा बोर्ड स्कॅन केला आहे.',
+      err_bay_taken: 'ती जागा आत्ताच भरली. दुसरी निवडा.',
+      err_bad_bay: 'या गल्लीत अशी जागा नाही.',
+      tip_cars: 'कार', tip_bikes: 'दुचाकी',
+      tip_dive: 'जागा पाहण्यासाठी क्लिक करा',
+      tip_bay_free: 'रिकामी - निवडण्यासाठी क्लिक करा', tip_bay_taken: 'भरलेली',
+      tip_bay_held: 'दुसऱ्या चालकाने राखली आहे', tip_bay_mine: 'तुमची जागा',
+      tip_bay_picked: 'तुमची निवड - काढण्यासाठी पुन्हा क्लिक करा',
+      tip_bay_switch: 'ही जागा निवडण्यासाठी गाडीचा प्रकार बदला',
+      tip_road: '{road} - गर्दीच्या वेळी कोंडी. कडेला गाडी लावल्यास चालान.'
+    }
+  });
+  const t = GP.t;
+  const esc = GP.esc;
+  function $(id) { return document.getElementById(id); }
+
+  // Toasts in this view's own style (the shared helper uses the light theme).
+  GP.toast = function (message, kind) {
+    const box = $('toast');
+    box.textContent = message;
+    box.className = 'show ' + (kind || '');
+    clearTimeout(GP._toastTimer);
+    GP._toastTimer = setTimeout(function () { box.className = ''; }, 3600);
+  };
+
+  // ---- small safe localStorage wrapper (private mode can throw) ----------
+  const store = {
+    get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+    set(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* ignore */ } },
+    del(key) { try { localStorage.removeItem(key); } catch (e) { /* ignore */ } }
+  };
+
+  // ---- device --------------------------------------------------------------
+  // A phone or tablet: a small screen, or touch as the main way in. A laptop
+  // that merely has a touchscreen keeps the full desktop scene.
+  const isMobile = window.innerWidth < 768
+    || (navigator.maxTouchPoints > 0 && !!window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  document.documentElement.classList.toggle('gp-mobile', isMobile);
+  // Phones in portrait open on the fast card list; everything else opens in
+  // 3D. Whatever the driver picks afterwards is remembered.
+  function startView() {
+    const saved = store.get('gp_view');
+    if (saved === 'lite' || saved === '3d') return saved;
+    return window.innerWidth < 640 ? 'lite' : '3d';
+  }
+
+  // ---- state ---------------------------------------------------------------
+  // level 1 = aerial overview, 2 = inside one lane, 3 = street-level preview
+  const state = {
+    view: startView(),  // 'lite' = quick-park cards, '3d' = the spatial map
+    gpuLost: false,     // the browser took the WebGL context away
+    vehicle: store.get('gp_vehicle') === 'bike' ? 'bike' : 'car',
+    level: 1,
+    laneId: null,
+    bay: null,          // bay the driver picked, e.g. "C-04"
+    hold: loadHold(),
+    no3d: false,
+    version: 0          // bumps whenever something the 3D scene shows may have changed
+  };
+  document.body.classList.toggle('lite', state.view === 'lite');
+  let scene = null;       // set by the Three.js module once it is ready
+  let sceneLoader = null; // starts the Three.js module; it is not even downloaded until 3D is wanted
+  let sceneAsked = false;
+  let slowOffered = false;
+  let liteReport = null;  // lane whose "what is wrong?" choices are open in the Lite List
+  let reportOpen = false;
+  let busy = false;
+  let syncing = false;
+  let polling = false;
+
+  function laneById(id) {
+    for (let i = 0; i < lanes.length; i++) if (lanes[i].id === id) return lanes[i];
+    return null;
+  }
+  function word() { return t('v_' + state.vehicle); }
+  function walkShort(text) {
+    const m = /^(\d+)\s*min\s*\((\d+)\s*m\)$/.exec(text || '');
+    return m ? GP.walk(m[1] + ' min') + ' / ' + m[2] + 'm' : GP.walk(text || '');
+  }
+
+  function clientId() {
+    let id = store.get('gp_client');
+    if (!id) {
+      id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+        : 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      store.set('gp_client', id);
+    }
+    return id;
+  }
+
+  // ---- search timer: when did this driver start looking? ------------------
+  // Sent with the hold so the dashboard can measure real search-to-park time.
+  let searchStartMs = Date.now();
+  (function () {
+    const saved = Number(store.get('gp_search_start'));
+    if (saved && Date.now() - saved < 3600000) searchStartMs = saved;
+    else store.set('gp_search_start', String(searchStartMs));
+  })();
+  function restartSearchTimer() {
+    searchStartMs = Date.now();
+    store.set('gp_search_start', String(searchStartMs));
+  }
+
+  // ---- hold persistence ---------------------------------------------------
+  function loadHold() {
+    try {
+      const saved = JSON.parse(store.get('gp_hold') || 'null');
+      return (saved && saved.token) ? saved : null;
+    } catch (e) { return null; }
+  }
+  function saveHold(serverHold) {
+    state.hold = {
+      token: serverHold.token,
+      lane_id: serverHold.lane_id,
+      lane_name: serverHold.lane_name,
+      vehicle_type: serverHold.vehicle_type,
+      // The exact bay on the hold record ("C-04"); bay_id is its banner form.
+      bay: serverHold.bay || String(serverHold.bay_id || '').replace(/^BAY\s*/i, '') || null,
+      status: serverHold.status,
+      surveyed: !!serverHold.surveyed,
+      walk_time: serverHold.walk_time,
+      maps_url: serverHold.maps_url,
+      expires_ms: Date.now() + serverHold.seconds_left * 1000
+    };
+    store.set('gp_hold', JSON.stringify(state.hold));
+  }
+  function clearHold() { state.hold = null; store.del('gp_hold'); restartSearchTimer(); }
+
+  // ---- numbered bays -------------------------------------------------------
+  // The attendant keeps a COUNT per lane; nobody tracks individual bays. So the
+  // 3D view fills bays in a fixed, per-lane shuffled order: every phone draws
+  // the same bays as occupied, and bays held through the app are exact.
+  const orderCache = {};
+  function fillOrder(laneId, type, cap) {
+    const key = laneId + type + cap;
+    if (orderCache[key]) return orderCache[key];
+    let seed = (laneId * 7919 + (type === 'car' ? 17 : 91)) >>> 0;
+    function rnd() {
+      seed = (seed + 0x6D2B79F5) >>> 0;
+      let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+      return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+    }
+    const order = [];
+    for (let i = 1; i <= cap; i++) order.push(i);
+    for (let i = cap - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const swap = order[i]; order[i] = order[j]; order[j] = swap;
+    }
+    orderCache[key] = order;
+    return order;
+  }
+  function bayLabel(type, n) { return (type === 'car' ? 'C-' : 'B-') + String(n).padStart(2, '0'); }
+
+  // label -> 'free' | 'taken' | 'held' (another driver) | 'mine'
+  function bayStates(lane, type) {
+    const cap = lane[type + '_capacity'];
+    const prefix = type === 'car' ? 'C' : 'B';
+    const held = {};
+    let heldCount = 0;
+    (lane.held_bays || []).forEach(function (h) {
+      if (h.bay && h.bay.charAt(0) === prefix && !held[h.bay]) { held[h.bay] = h.status; heldCount++; }
+    });
+    let occupied = Math.max(0, cap - lane[type + '_free'] - heldCount);
+    const mine = (state.hold && state.hold.lane_id === lane.id) ? state.hold.bay : null;
+    // The bay the driver has picked stays theirs to hold: when a count changes
+    // (the attendant lets a car in), the extra "occupied" bay is drawn on
+    // another bay instead of landing on the pick and silently dropping it.
+    const picked = (!state.hold && state.laneId === lane.id && state.bay
+      && state.bay.charAt(0) === prefix && !held[state.bay]) ? state.bay : null;
+    const out = {};
+    fillOrder(lane.id, type, cap).forEach(function (n) {
+      const label = bayLabel(type, n);
+      if (label === mine) out[label] = 'mine';
+      else if (held[label]) out[label] = held[label] === 'parked' ? 'taken' : 'held';
+      else if (label === picked) out[label] = 'free';
+      else if (occupied > 0) { out[label] = 'taken'; occupied--; }
+      else out[label] = 'free';
+    });
+    if (picked && occupied > 0) out[picked] = 'taken';      // the lane really is full now
+    return out;
+  }
+  function firstFreeBay(lane, type) {
+    const states = bayStates(lane, type);
+    for (let n = 1; n <= lane[type + '_capacity']; n++) {
+      if (states[bayLabel(type, n)] === 'free') return bayLabel(type, n);
+    }
+    return null;
+  }
+
+  // ---- data ---------------------------------------------------------------
+  function mergeLane(updated) {
+    lanes = lanes.map(function (l) { return l.id === updated.id ? updated : l; });
+  }
+  async function refresh() {
+    if (polling) return;
+    polling = true;
+    try {
+      const data = await GP.api('/api/lanes');
+      lanes = data.lanes;
+      render();
+    } catch (e) { /* keep showing the last known data */ }
+    polling = false;
+    syncHold();
+  }
+  async function syncHold() {
+    if (!state.hold || syncing) return;
+    syncing = true;
+    let changed = false;
+    try {
+      const data = await GP.api('/api/holds/' + encodeURIComponent(state.hold.token));
+      const server = data.hold;
+      if (server.status === 'active' || server.status === 'parked') {
+        changed = server.status !== state.hold.status;
+        saveHold(server);
+      } else {
+        clearHold();
+        changed = true;
+        GP.toast(server.status === 'expired' ? t('t_expired') : t('t_gone'));
+      }
+    } catch (err) {
+      if (err.status === 404) { clearHold(); changed = true; }
+    } finally {
+      syncing = false;
+      if (changed) render();
+    }
+  }
+
+  // ---- text helpers --------------------------------------------------------
+  function statusLine(lane, free, cap) {
+    if (cap <= 0) return t('st_not_for', { v: word() });
+    if (lane.is_blocked) return t('st_blocked');
+    if (free <= 0) return t('st_full');
+    if (lane.open_reports > 0) return t('st_reported');
+    if (free / cap <= 0.25) return t('st_filling');
+    return t('st_ok');
+  }
+  function trustLine(lane) {
+    const when = GP.ago(lane.verified_seconds_ago);
+    if (lane.is_blocked) return '<p class="trust bad">&#9888; ' + esc(t('tr_blocked')) + '</p>';
+    if (lane.open_reports > 0) return '<p class="trust warn">&#9888; ' + esc(t('tr_reported')) + '</p>';
+    if (lane.confidence === 'stale') return '<p class="trust warn">' + esc(t('tr_stale', { when: when })) + '</p>';
+    return '<p class="trust">&#10003; ' + esc(t('tr_ok', { when: when }))
+      + ' <span class="live">' + esc(t('live_tag')) + '</span></p>';
+  }
+  function badges(lane) {
+    return '<div class="badges">'
+      + '<span class="badge legal">&#10003; ' + esc(GP.tv(lane.legal_status)) + '</span>'
+      + '<span class="badge width">' + esc(GP.tv(lane.width_label)) + '</span>'
+      + '<span class="badge walk">&#9733; ' + esc(walkShort(lane.walk_time)) + '</span>'
+      + (lane.metro_tag ? '<span class="badge metro">' + esc(lane.metro_tag) + '</span>' : '')
+      + '</div>';
+  }
+  const ICON = {
+    cube: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8l8 4.5v9.4l-8 4.5-8-4.5V7.3l8-4.5z"/><path d="M4 7.3l8 4.6 8-4.6M12 11.9v9.3"/></svg>',
+    camera: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6.5" width="13" height="11" rx="2"/><path d="M15.5 10.5l6-3v9l-6-3"/></svg>',
+    share: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.6a8.4 8.4 0 0 1-12.4 7.4L3.5 20.5l1.5-4.4a8.4 8.4 0 1 1 15.5-4.5z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5"/></svg>',
+    warn: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5L2.5 20h19L12 3.5z"/><path d="M12 10v4.5M12 17.4v.1"/></svg>'
+  };
+  // What the floating sign over a lane entrance says, in the current language.
+  function beacon(id) {
+    const lane = laneById(id);
+    if (!lane) return { count: '', label: '', tone: 'red' };
+    const v = state.vehicle, free = lane[v + '_free'], cap = lane[v + '_capacity'];
+    if (cap > 0 && free > 0 && !lane.is_blocked) {
+      return { count: String(free), label: t('bc_avail'), tone: lane[v + '_status'] === 'amber' ? 'amber' : 'green' };
+    }
+    return { count: cap <= 0 ? '\u00D7' : (lane.is_blocked ? '!' : '0'), label: statusLine(lane, free, cap), tone: 'red' };
+  }
+  const AREA_LABELS = {
+    'Dharampeth': 'Dharampeth (WHC Rd)',
+    'Sitabuldi': 'Sitabuldi (Variety Sq)',
+    'Sadar': 'Sadar (Residency Rd)'
+  };
+  function areas() {
+    const list = [];
+    const seen = {};
+    lanes.forEach(function (l) {
+      if (!seen[l.area]) {
+        seen[l.area] = { name: l.area, label: AREA_LABELS[l.area] || l.area, free: 0 };
+        list.push(seen[l.area]);
+      }
+      if (!l.is_blocked) seen[l.area].free += l[state.vehicle + '_free'];
+    });
+    return list;
+  }
+
+  // What the 3D scene shows when the pointer rests on a lane, bay or road.
+  function tooltipHTML(kind, id, bay) {
+    if (kind === 'road') return '<p class="tt-road">' + esc(t('tip_road', { road: id })) + '</p>';
+    const lane = laneById(id);
+    if (!lane) return '';
+    let html = '<p class="tt-name">' + esc(lane.name) + '</p>'
+      + '<p class="tt-free"><b>' + lane.car_free + '</b>/' + lane.car_capacity + ' ' + esc(t('tip_cars'))
+      + ' &bull; <b>' + lane.bike_free + '</b>/' + lane.bike_capacity + ' ' + esc(t('tip_bikes')) + '</p>'
+      + '<div class="tt-badges"><span class="badge width">' + esc(GP.tv(lane.width_label)) + '</span>'
+      + '<span class="badge legal">' + esc(GP.tv(lane.legal_status)) + '</span></div>';
+    if (bay) {
+      const type = bay.charAt(0) === 'C' ? 'car' : 'bike';
+      const s = bayStates(lane, type)[bay];
+      let line = t('tip_bay_taken');
+      if (s === 'mine') line = t('tip_bay_mine');
+      else if (s === 'held') line = t('tip_bay_held');
+      else if (s === 'free' && state.bay === bay && state.laneId === id) line = t('tip_bay_picked');
+      else if (s === 'free') line = type === state.vehicle ? t('tip_bay_free') : t('tip_bay_switch');
+      html += '<p class="tt-bay">' + esc(t('bay_id', { id: bay })) + ' &middot; ' + esc(line) + '</p>';
+    } else if (state.level === 1) {
+      html += '<p class="tt-bay">' + esc(lane.is_blocked ? t('st_blocked') : t('tip_dive')) + '</p>';
+    }
+    return html;
+  }
+
+  // ---- rendering: top bar, lane labels, dock --------------------------------
+  function renderTop() {
+    ['car', 'bike'].forEach(function (v) {
+      $('btn-' + v).setAttribute('aria-pressed', v === state.vehicle ? 'true' : 'false');
+    });
+    $('btn-lite').setAttribute('aria-pressed', state.view === 'lite' ? 'true' : 'false');
+    $('btn-3d').setAttribute('aria-pressed', state.view === '3d' ? 'true' : 'false');
+    $('btn-3d').disabled = state.no3d;
+    const query = state.laneId ? '?lane_id=' + state.laneId : '';
+    $('sign-link').setAttribute('href', '/signboard' + query);
+    $('resident-link').setAttribute('href', '/resident' + query);
+  }
+
+  function renderLabels() {
+    const box = $('labels');
+    const alive = {};
+    lanes.forEach(function (lane) {
+      alive['lbl-' + lane.id] = true;
+      let el = $('lbl-' + lane.id);
+      if (!el) {
+        el = document.createElement('button');
+        el.type = 'button';
+        el.id = 'lbl-' + lane.id;
+        el.dataset.action = 'lane';
+        el.dataset.lane = lane.id;
+        el.innerHTML = '<span class="nm"></span><span class="ct"></span>';
+        box.appendChild(el);
+      }
+      const cap = lane[state.vehicle + '_capacity'];
+      const tone = cap > 0 ? lane[state.vehicle + '_status'] : 'red';
+      el.className = 'lane-label ' + tone + (cap > 0 ? '' : ' dim');
+      el.firstChild.textContent = lane.name.replace(/\s*\(.*\)\s*$/, '');
+      // A lane with no car bays says why it is dimmed while Car is selected.
+      const twoWheelerOnly = state.vehicle === 'car' && lane.bike_capacity > 0;
+      el.lastChild.textContent = cap > 0 ? (lane.is_blocked ? '!' : lane[state.vehicle + '_free'])
+                                         : (twoWheelerOnly ? t('lbl_2w') : '×');
+      el.setAttribute('aria-label', lane.name + ' - ' + statusLine(lane, lane[state.vehicle + '_free'], cap));
+    });
+    Array.prototype.slice.call(box.querySelectorAll('.lane-label')).forEach(function (el) {
+      if (!alive[el.id]) el.remove();
+    });
+  }
+
+  function legend() {
+    return '<div class="legend">'
+      + '<span><i style="background:#10B981"></i>' + esc(t('lg_free')) + '</span>'
+      + '<span><i style="background:#FACC15"></i>' + esc(t('lg_pick')) + '</span>'
+      + '<span><i style="background:#3A4252"></i>' + esc(t('lg_taken')) + '</span>'
+      + '<span><i style="background:#F43F5E"></i>' + esc(t('lg_road')) + '</span>'
+      + '</div>';
+  }
+
+  function dockOverview() {
+    const v = state.vehicle;
+    const usable = lanes.filter(function (l) { return l[v + '_capacity'] > 0; });
+    const total = usable.reduce(function (sum, l) { return sum + (l.is_blocked ? 0 : l[v + '_free']); }, 0);
+    const pills = areas().map(function (a) {
+      return '<button type="button" class="pill" data-action="area" data-area="' + esc(a.name) + '">'
+        + esc(a.label) + '<b>' + a.free + '</b></button>';
+    }).join('');
+    return '<div class="ov">'
+      + '<div class="total"><span class="num" id="total-free">' + total + '</span>'
+      + '<span class="lbl">' + esc(t('total_free', { v: word() }))
+      + '<small>' + esc(t('total_sub', { k: usable.length })) + '</small></span></div>'
+      + '<div class="pills">' + pills + '</div></div>'
+      + '<p class="hint">' + esc(t(state.no3d ? 'fb_3d' : 'hint_overview')) + '</p>'
+      + (state.no3d ? '' : legend());
+  }
+
+  function streetButton(backWhenInside) {
+    if (state.no3d || state.view === 'lite') return '';
+    if (backWhenInside && state.level === 3) {
+      return '<button type="button" class="btn" data-action="back">&larr; ' + esc(t('back_lane')) + '</button>';
+    }
+    return '<button type="button" class="btn" data-action="street" aria-pressed="' + (state.level === 3 ? 'true' : 'false') + '">'
+      + ICON.camera + esc(t('street_btn')) + '</button>';
+  }
+
+  function dockLane(lane) {
+    const v = state.vehicle;
+    const free = lane[v + '_free'];
+    const cap = lane[v + '_capacity'];
+    const tone = cap > 0 ? lane[v + '_status'] : 'red';
+    const canHold = cap > 0 && free > 0 && !lane.is_blocked;
+    let why = '';
+    if (cap <= 0) why = t('why_two_wheeler');
+    else if (lane.is_blocked) why = t('why_blocked');
+    else if (free <= 0) why = t('why_full');
+    else why = state.level === 3 ? t('hint_street') : (state.bay ? t('note_bays') : t('hint_lane'));
+
+    let actions;
+    if (reportOpen) {
+      actions = '<div class="row c3">'
+        + '<button type="button" class="btn danger" data-action="report" data-reason="full">' + esc(t('rep_full')) + '</button>'
+        + '<button type="button" class="btn danger" data-action="report" data-reason="blocked">' + esc(t('rep_blocked')) + '</button>'
+        + '<button type="button" class="btn" data-action="report-cancel">' + esc(t('cancel')) + '</button></div>';
+    } else {
+      const street = streetButton();
+      actions = '<div class="row ' + (street ? 'c2' : '') + '">' + street
+        + '<button type="button" class="btn danger" data-action="report-open">' + ICON.warn + esc(t('report_btn')) + '</button></div>';
+    }
+
+    return '<div class="dk-head">'
+      + '<button type="button" class="btn sm" data-action="back">&larr; ' + esc(t(state.level === 3 ? 'back_lane' : 'back_overview')) + '</button>'
+      + '<span class="bay-id' + (state.bay ? ' on' : '') + '" id="bay-id">'
+      + esc(state.bay ? t('bay_id', { id: state.bay }) : t('bay_any')) + '</span></div>'
+      + '<h2>' + esc(lane.name) + '</h2>'
+      + '<p class="meta"><span class="dot ' + tone + '"></span>' + esc(statusLine(lane, free, cap))
+      + (cap > 0 ? ' &middot; <b>' + free + '</b>/' + cap + ' ' + esc(t('free_word')) : '')
+      + ' &middot; ' + esc(t('off_road', { road: lane.main_road })) + '</p>'
+      + badges(lane) + trustLine(lane) + actions
+      + '<button type="button" class="btn gold cta" data-action="hold"' + (canHold ? '' : ' disabled') + '>'
+      + '<span>' + esc(t('hold_btn')) + '</span>'
+      + (canHold ? '<small id="cta-sub">' + esc(state.bay ? t('cta_bay', { id: state.bay }) : t('cta_sub', { n: free })) + '</small>' : '')
+      + '</button>'
+      + '<p class="why">' + esc(why) + '</p>';
+  }
+
+  function timeLeft() {
+    return state.hold ? GP.mmss((state.hold.expires_ms - Date.now()) / 1000) : '00:00';
+  }
+  function holdPercent() {
+    if (!state.hold) return 0;
+    return Math.max(0, Math.min(100, (state.hold.expires_ms - Date.now()) / (HOLD_SECONDS * 10)));
+  }
+  // The countdown lives outside the markup: the card or dock is rebuilt only
+  // when something really changes, so a button is never swapped out from
+  // under a finger just because a second went by.
+  function paintHold() {
+    const timer = $('hold-timer');
+    if (timer) timer.textContent = timeLeft();
+    const bar = $('hold-progress');
+    if (bar) bar.style.width = holdPercent().toFixed(1) + '%';
+  }
+  function heldLane(hold) {
+    return '<p class="held-lane">' + (hold.bay ? '<span>' + esc(t('bay_id', { id: hold.bay })) + '</span> &middot; ' : '')
+      + esc(hold.lane_name) + '</p>';
+  }
+  function navButton(hold, gold) {
+    return '<a class="btn' + (gold ? ' gold' : '') + '" href="' + esc(hold.maps_url) + '" target="_blank" rel="noopener">'
+      + esc(t('b_nav')) + '</a>';
+  }
+
+  // One tap sends the reserved spot to whoever is driving: lane, exact bay,
+  // legal status and the Google Maps link, as a pre-filled WhatsApp message.
+  function shareText(hold) {
+    const lane = laneById(hold.lane_id);
+    const lines = [t('wa_intro'), t('wa_lane', { name: hold.lane_name })];
+    if (hold.bay) lines.push(t('wa_bay', { id: hold.bay }));
+    if (lane) lines.push(t('wa_legal', { s: GP.tv(lane.legal_status) }));
+    if (hold.status === 'active') {
+      const until = new Date(hold.expires_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      lines.push(t('wa_until', { time: until }));
+    }
+    lines.push(t('wa_map', { url: hold.maps_url }));
+    return lines.join('\n');
+  }
+  function shareButton(hold) {
+    return '<a class="btn wa" id="share-wa" href="' + esc('https://wa.me/?text=' + encodeURIComponent(shareText(hold)))
+      + '" target="_blank" rel="noopener">' + ICON.share + esc(t('share_wa')) + '</a>';
+  }
+
+  function dockHeld(hold) {
+    const street = streetButton(true);
+    return '<div class="lockbar"><span>' + esc(t('lock_a')) + '</span><span aria-hidden="true">&bull;</span>'
+      + '<b id="hold-timer"></b><span>' + esc(t('lock_b')) + '</span></div>'
+      + '<div class="progress"><i id="hold-progress"></i></div>'
+      + heldLane(hold)
+      + '<div class="row c3">' + navButton(hold, true)
+      + '<button type="button" class="btn" data-action="confirm">' + esc(t('b_confirm')) + '</button>'
+      + '<button type="button" class="btn danger" data-action="release">' + esc(t('b_release')) + '</button></div>'
+      + '<div class="row' + (street ? ' c2' : '') + '">' + street + shareButton(hold) + '</div>';
+  }
+
+  // Street-Level Preview: one floating row (Back | lane and bay | Hold or
+  // Release), so the view down the lane is not covered by the full dock.
+  function dockStreet(lane, hold) {
+    const v = state.vehicle;
+    const bay = hold ? hold.bay : state.bay;
+    let detail, action;
+    if (hold) {
+      detail = '<span class="sb-bay on">' + (bay ? esc(t('bay_id', { id: bay })) + ' &middot; ' : '')
+        + (hold.status === 'parked' ? '&#10003; ' + esc(t('b_parked')) : '<span id="hold-timer"></span>') + '</span>';
+      action = '<button type="button" class="btn danger" data-action="release">' + esc(t('b_release')) + '</button>';
+    } else {
+      const canHold = lane[v + '_capacity'] > 0 && lane[v + '_free'] > 0 && !lane.is_blocked;
+      detail = '<span class="sb-bay' + (bay ? ' on' : '') + '">' + esc(bay ? t('bay_id', { id: bay }) : t('bay_any')) + '</span>';
+      action = '<button type="button" class="btn gold" data-action="hold"' + (canHold ? '' : ' disabled') + '>'
+        + esc(t('street_hold')) + '</button>';
+    }
+    return '<div class="street-bar">'
+      + '<button type="button" class="btn" data-action="back">&larr; ' + esc(t('back_lane')) + '</button>'
+      + '<p class="sb-mid"><span class="sb-lane">' + esc(hold ? hold.lane_name : lane.name) + '</span>' + detail + '</p>'
+      + action + '</div>';
+  }
+
+  function dockParked(hold) {
+    let survey = '';
+    if (!hold.surveyed) {
+      survey = '<div class="survey"><p>' + esc(t('sv_q')) + '</p><div class="row c2">'
+        + ['lt5', '5to10', '10to20', 'gt20'].map(function (b) {
+            return '<button type="button" class="btn sm" data-action="survey" data-bucket="' + b + '">' + esc(t('sv_' + b)) + '</button>';
+          }).join('')
+        + '</div></div>';
+    }
+    return '<div class="lockbar"><span>&#10003; ' + esc(t('b_parked')) + '</span></div>'
+      + heldLane(hold)
+      + '<p class="help">' + esc(t('b_parked_help', { t: walkShort(hold.walk_time) })) + '</p>'
+      + '<div class="row c2">' + navButton(hold, false)
+      + '<button type="button" class="btn danger" data-action="release">' + esc(t('b_release')) + '</button></div>'
+      + (streetButton(true) ? '<div class="row">' + streetButton(true) + '</div>' : '')
+      + survey;
+  }
+
+  // ---- Lite List -------------------------------------------------------------
+  // The same live lanes as the map, as plain cards: no WebGL, no Three.js
+  // download, one tap to hold a spot. Works on a weak connection or an old phone.
+  function liteCard(lane) {
+    const v = state.vehicle;
+    const free = lane[v + '_free'];
+    const cap = lane[v + '_capacity'];
+    const tone = cap > 0 ? lane[v + '_status'] : 'red';
+    const canHold = cap > 0 && free > 0 && !lane.is_blocked && !state.hold;
+    let count;
+    if (cap <= 0) {
+      count = '<b class="na">' + esc(v === 'car' && lane.bike_capacity > 0 ? t('lbl_2w') : '\u00D7') + '</b>';
+    } else {
+      count = '<b>' + (lane.is_blocked ? '!' : free) + '</b><small>/ ' + cap + ' ' + esc(t('free_word')) + '</small>';
+    }
+    let actions = '';
+    if (cap > 0 && liteReport === lane.id) {
+      actions = '<div class="row c3">'
+        + '<button type="button" class="btn danger" data-action="report" data-reason="full" data-lane="' + lane.id + '">' + esc(t('rep_full')) + '</button>'
+        + '<button type="button" class="btn danger" data-action="report" data-reason="blocked" data-lane="' + lane.id + '">' + esc(t('rep_blocked')) + '</button>'
+        + '<button type="button" class="btn" data-action="report-cancel">' + esc(t('cancel')) + '</button></div>';
+    } else if (cap > 0) {
+      actions = '<button type="button" class="btn gold big" data-action="lite-hold" data-lane="' + lane.id + '"'
+        + (canHold ? '' : ' disabled') + '>' + esc(t('lite_hold')) + '</button>'
+        + '<div class="row"><button type="button" class="btn danger big" data-action="lite-report-open" data-lane="' + lane.id + '">'
+        + ICON.warn + esc(t('report_btn')) + '</button></div>';
+    }
+    return '<article class="lcard' + (cap > 0 ? '' : ' off') + (state.laneId === lane.id ? ' focus' : '') + '" id="lc-' + lane.id + '">'
+      + '<div class="lc-head"><div class="lc-name"><h2>' + esc(lane.name) + '</h2>'
+      + '<p class="meta"><span class="dot ' + tone + '"></span>' + esc(statusLine(lane, free, cap))
+      + ' &middot; ' + esc(t('off_road', { road: lane.main_road })) + '</p></div>'
+      + '<div class="lc-count ' + tone + '">' + count + '</div></div>'
+      + badges(lane) + trustLine(lane) + actions + '</article>';
+  }
+  let liteHtml = null;
+  let liteShown = false;
+  function renderLite() {
+    const v = state.vehicle;
+    const hold = state.hold;
+    // Lanes this vehicle can use come first; the order never changes while the
+    // driver is reading, so a button does not move from under a thumb.
+    const usable = lanes.filter(function (l) { return l[v + '_capacity'] > 0; });
+    const rest = lanes.filter(function (l) { return l[v + '_capacity'] <= 0; });
+    const total = usable.reduce(function (sum, l) { return sum + (l.is_blocked ? 0 : l[v + '_free']); }, 0);
+    let html = '';
+    if (hold) {
+      html += '<section class="lcard held">' + (hold.status === 'parked' ? dockParked(hold) : dockHeld(hold)) + '</section>';
+    }
+    html += state.no3d
+      ? '<p class="hint lite-note">' + esc(t('fb_3d')) + '</p>'
+      : '<button type="button" class="btn explore" data-action="view" data-view="3d">' + ICON.cube + esc(t('explore_3d')) + '</button>';
+    html += '<div class="total lite-total"><span class="num" id="total-free">' + total + '</span>'
+      + '<span class="lbl">' + esc(t('total_free', { v: word() }))
+      + '<small>' + esc(t('total_sub', { k: usable.length })) + '</small></span></div>';
+    html += usable.concat(rest).map(liteCard).join('');
+    if (html !== liteHtml) {
+      liteHtml = html;
+      $('lite-inner').innerHTML = html;
+    }
+    if (!liteShown) {                       // arriving from a signboard QR code: bring that lane into view
+      liteShown = true;
+      const card = state.laneId && !hold ? $('lc-' + state.laneId) : null;
+      if (card && card.scrollIntoView) card.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  // The dock morphs between modes: its height animates and the content fades in.
+  let dockKey = null;
+  let dockHtml = null;
+  function setDock(key, html) {
+    const dock = $('dock');
+    const inner = $('dock-inner');
+    if (html === dockHtml) return;
+    dockHtml = html;
+    if (key === dockKey || dockKey === null) {
+      dock.classList.toggle('compact', key === 'street');
+      inner.innerHTML = html;
+      dockKey = key;
+      return;
+    }
+    dockKey = key;
+    const before = dock.offsetHeight;
+    dock.style.height = 'auto';
+    dock.classList.toggle('compact', key === 'street');
+    inner.innerHTML = html;
+    const after = dock.offsetHeight;
+    dock.style.height = before + 'px';
+    dock.classList.remove('morph');
+    void dock.offsetHeight;                 // restart the animation
+    dock.classList.add('morph');
+    dock.style.height = after + 'px';
+    clearTimeout(setDock.timer);
+    setDock.timer = setTimeout(function () { dock.style.height = ''; dock.classList.remove('morph'); }, 460);
+  }
+  function renderDock() {
+    const hold = state.hold;
+    const lane = laneById(state.laneId);
+    // Level 3 (settle() only allows it in the 3D view) gets the one-row bar.
+    if (state.level === 3 && lane) setDock('street', dockStreet(lane, hold));
+    else if (hold && hold.status === 'parked') setDock('parked', dockParked(hold));
+    else if (hold) setDock('held', dockHeld(hold));
+    else if (state.level >= 2 && lane) setDock('lane', dockLane(lane));
+    else setDock('overview', dockOverview());
+  }
+
+  // Keep the state self-consistent before anything is drawn.
+  function settle() {
+    const hold = state.hold;
+    if (hold) {
+      // While a bay is held the view stays with that lane.
+      if (laneById(hold.lane_id)) {
+        state.laneId = hold.lane_id;
+        if (state.level < 2) state.level = 2;
+      }
+      state.bay = null;
+      reportOpen = false;
+    }
+    if (state.level >= 2 && !laneById(state.laneId)) { state.level = 1; state.laneId = null; }
+    if (state.level === 1) { state.laneId = null; state.bay = null; reportOpen = false; }
+    if ((state.no3d || state.view === 'lite') && state.level === 3) state.level = 2;
+    if (liteReport !== null && (state.hold || !laneById(liteReport))) liteReport = null;
+    if (state.bay) {
+      const lane = laneById(state.laneId);
+      const type = state.bay.charAt(0) === 'C' ? 'car' : 'bike';
+      if (!lane || type !== state.vehicle || lane.is_blocked) {
+        state.bay = null;
+      } else if (bayStates(lane, type)[state.bay] !== 'free') {
+        state.bay = null;
+        GP.toast(t('t_bay_gone'));
+      }
+    }
+  }
+
+  function render() {
+    settle();
+    state.version++;
+    renderTop();
+    if (state.view === 'lite') {
+      renderLite();
+      if (dockHtml !== '') { $('dock-inner').innerHTML = ''; dockHtml = ''; dockKey = null; }   // one hold timer on the page
+    } else {
+      if (liteHtml !== null) { $('lite-inner').innerHTML = ''; liteHtml = null; }             // same rule the other way round
+      renderLabels();
+      renderDock();
+    }
+    paintHold();
+    if (scene) scene.sync();
+  }
+
+  // ---- Lite List / 3D View -----------------------------------------------------
+  function hideSlow() { $('slow').hidden = true; }
+  function startScene() {
+    if (sceneAsked || !sceneLoader || state.no3d) return;
+    sceneAsked = true;
+    sceneLoader();
+    setTimeout(function () { if (!scene) window.GPApp.sceneFailed(); }, 12000);
+  }
+  function applyView() {
+    const lite = state.view === 'lite';
+    document.body.classList.toggle('lite', lite);
+    if (lite) hideSlow();
+    if (scene) scene.setActive(!lite);          // the map draws nothing while the list is up
+    else if (!lite) startScene();
+  }
+  function showView(view) {
+    state.view = view;
+    dockHtml = null;
+    liteHtml = null;
+    applyView();
+    render();
+    if (view === 'lite') $('lite').scrollTop = 0;
+  }
+  function setView(view) {
+    view = view === 'lite' ? 'lite' : '3d';
+    if (view === '3d' && state.no3d) { GP.toast(t('fb_3d')); return; }
+    if (view === '3d' && state.gpuLost) { GP.toast(t('t_gpu_wait')); return; }
+    if (view === state.view) return;
+    store.set('gp_view', view);
+    showView(view);
+  }
+
+  // ---- actions ------------------------------------------------------------
+  function selectLane(id) {
+    if (!laneById(id)) return;
+    if (state.hold && state.hold.lane_id !== id) return;   // one bay at a time
+    if (state.laneId !== id) { state.bay = null; reportOpen = false; }
+    state.laneId = id;
+    state.level = 2;
+    render();
+  }
+  function selectBay(laneId, label) {
+    const lane = laneById(laneId);
+    if (!lane || state.hold || state.laneId !== laneId) return;
+    const type = label.charAt(0) === 'C' ? 'car' : 'bike';
+    if (type !== state.vehicle || lane.is_blocked) return;
+    if (bayStates(lane, type)[label] !== 'free') return;
+    state.bay = state.bay === label ? null : label;
+    GP.buzz();
+    render();
+  }
+  function goBack() {
+    if (state.level === 3) state.level = 2;
+    else if (state.level === 2 && !state.hold) state.level = 1;
+    render();
+  }
+
+  async function holdBay(laneId) {
+    const lane = laneById(laneId != null ? laneId : state.laneId);
+    if (!lane || busy || state.hold) return;
+    busy = true;
+    const bay = (lane.id === state.laneId && state.bay) || firstFreeBay(lane, state.vehicle);
+    // Open the tab inside the tap itself, otherwise mobile browsers block it.
+    let tab = null;
+    try { tab = window.open('', '_blank'); } catch (e) { tab = null; }
+    try {
+      const body = {
+        vehicle_type: state.vehicle,
+        client_id: clientId(),
+        searched_seconds: Math.max(0, Math.round((Date.now() - searchStartMs) / 1000))
+      };
+      if (bay) body.bay_id = 'BAY ' + bay;        // exactly the bay that was clicked
+      const data = await GP.api('/api/lanes/' + lane.id + '/hold', 'POST', body);
+      saveHold(data.hold);
+      mergeLane(data.lane);
+      if (tab) {
+        try { tab.opener = null; } catch (e) { /* ignore */ }
+        tab.location.href = data.hold.maps_url;
+        GP.toast(t('t_held_open'), 'ok');
+      } else {
+        GP.toast(t('t_held_tap'), 'ok');
+      }
+    } catch (err) {
+      if (tab) tab.close();
+      if (err.status === 409 && err.data && err.data.hold) saveHold(err.data.hold);
+      if (err.code === 'bay_taken') state.bay = null;
+      GP.toast(GP.errText(err), 'error');
+      refresh();
+    } finally {
+      busy = false;
+      render();
+      if (state.view === 'lite' && state.hold) $('lite').scrollTop = 0;     // the hold card is at the top
+    }
+  }
+
+  async function holdAction(kind) {
+    const hold = state.hold;
+    if (!hold || busy) return;
+    busy = true;
+    try {
+      if (kind === 'confirm') {
+        const data = await GP.api('/api/holds/' + encodeURIComponent(hold.token) + '/confirm', 'POST');
+        saveHold(data.hold);
+        GP.toast(t('t_parked'), 'ok');
+      } else {
+        const data = await GP.api('/api/lanes/' + hold.lane_id + '/release', 'POST', { token: hold.token });
+        mergeLane(data.lane);
+        clearHold();
+        GP.toast(t('t_released'), 'ok');
+      }
+    } catch (err) {
+      if (err.status === 404 || err.status === 409) clearHold();
+      GP.toast(GP.errText(err), 'error');
+    } finally {
+      busy = false;
+      render();
+      refresh();
+    }
+  }
+
+  async function answerSurvey(bucket) {
+    if (!state.hold) return;
+    try {
+      const data = await GP.api('/api/holds/' + encodeURIComponent(state.hold.token) + '/survey', 'POST', { bucket: bucket });
+      saveHold(data.hold);
+      GP.toast(t('t_survey'), 'ok');
+    } catch (err) {
+      GP.toast(GP.errText(err), 'error');
+    }
+    render();
+  }
+
+  async function report(reason, laneId) {
+    const lane = laneById(laneId != null ? laneId : state.laneId);
+    reportOpen = false;
+    liteReport = null;
+    if (!lane) return;
+    try {
+      const data = await GP.api('/api/lanes/' + lane.id + '/report', 'POST', { reason: reason });
+      mergeLane(data.lane);
+      GP.toast(t('t_reported'), 'ok');
+    } catch (err) {
+      GP.toast(GP.errText(err), 'error');
+    }
+    render();
+  }
+
+  document.addEventListener('click', function (event) {
+    const el = event.target.closest('[data-action]');
+    if (!el || el.disabled) return;
+    switch (el.dataset.action) {
+      case 'view': setView(el.dataset.view); break;
+      case 'slow-dismiss': hideSlow(); break;
+      case 'lite-hold': holdBay(Number(el.dataset.lane)); break;
+      case 'lite-report-open': liteReport = Number(el.dataset.lane); render(); break;
+      case 'vehicle':
+        state.vehicle = el.dataset.vehicle === 'bike' ? 'bike' : 'car';
+        store.set('gp_vehicle', state.vehicle);
+        render();
+        break;
+      case 'lane': selectLane(Number(el.dataset.lane)); break;
+      case 'area':
+        if (scene) scene.frameArea(el.dataset.area);
+        break;
+      case 'back': goBack(); break;
+      case 'street':
+        if (state.level >= 2) { state.level = state.level === 3 ? 2 : 3; render(); }
+        break;
+      case 'hold': holdBay(); break;
+      case 'confirm': holdAction('confirm'); break;
+      case 'release': holdAction('release'); break;
+      case 'survey': answerSurvey(el.dataset.bucket); break;
+      case 'report-open': reportOpen = true; render(); break;
+      case 'report-cancel': reportOpen = false; liteReport = null; render(); break;
+      case 'report': report(el.dataset.reason, el.dataset.lane ? Number(el.dataset.lane) : null); break;
+    }
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') goBack();
+  });
+  window.addEventListener('gp:lang', function () { dockHtml = null; liteHtml = null; render(); });
+
+  // ---- timers -------------------------------------------------------------
+  setInterval(function () {
+    const hold = state.hold;
+    if (!hold || hold.status !== 'active') return;
+    paintHold();
+    if (hold.expires_ms - Date.now() <= 0) syncHold();
+  }, 1000);
+  // Live counts: the attendant's taps reach the 3D bays within 3 seconds.
+  // Only bay colours change - the camera is never touched by a refresh.
+  setInterval(function () { if (!document.hidden) refresh(); }, 3000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) refresh();
+  });
+
+  // ---- bridge to the 3D scene (see _scene3d.html) -----------------------------
+  function hideVeil() { $('veil').classList.add('gone'); }
+  window.GPApp = {
+    state: state,
+    lanes: function () { return lanes; },
+    lane: laneById,
+    bayStates: bayStates,
+    tooltipHTML: tooltipHTML,
+    beacon: beacon,
+    onLaneClick: selectLane,
+    onBayClick: selectBay,
+    mobile: isMobile,
+    // The 3D module hands over its start function and waits to be asked.
+    provideScene: function (loader) { sceneLoader = loader; if (state.view === '3d') startScene(); },
+    attachScene: function (api) { scene = api; scene.setActive(state.view === '3d'); render(); },
+    sceneReady: hideVeil,
+    sceneFailed: function () {
+      // No WebGL, or Three.js could not be loaded: the Lite List takes over and
+      // everything else (hold, navigate, report) still works.
+      if (scene || state.no3d) return;
+      state.no3d = true;
+      document.body.classList.add('no3d');
+      hideVeil();
+      if (state.view === '3d') GP.toast(t('fb_3d'));
+      showView('lite');                     // not saved: this is the device, not the driver's choice
+    },
+    // The browser took the GPU away (another app, low memory). Keep the driver
+    // moving on the list; 3D can be opened again once the context is back.
+    sceneLost: function () {
+      state.gpuLost = true;
+      if (state.view !== '3d') return;
+      GP.toast(t('t_gpu_lost'));
+      showView('lite');
+    },
+    sceneRestored: function () { state.gpuLost = false; },
+    // Still under 22 fps after the scene dropped to its lowest quality.
+    sceneSlow: function () {
+      if (state.view !== '3d' || slowOffered) return;
+      slowOffered = true;
+      $('slow').hidden = false;
+    }
+  };
+  // The 3D module never arrived at all (very old browser): stay on the list.
+  setTimeout(function () { if (!sceneLoader) window.GPApp.sceneFailed(); }, 12000);
+
+  // Arriving from a signboard QR code, or coming back to a held bay.
+  if (state.hold && laneById(state.hold.lane_id)) {
+    state.laneId = state.hold.lane_id;
+    state.level = 2;
+  } else if (FOCUS_ID !== null && laneById(FOCUS_ID)) {
+    state.laneId = FOCUS_ID;
+    state.level = 2;
+    setTimeout(function () { if (!state.hold) GP.toast(t('t_focus')); }, 900);
+  }
+  render();
+  syncHold();
+})();
+</script>
+  {% include "_kit3d.html" %}
+  {% include "_scene3d.html" %}
+</body>
+</html>

@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+tests/_test_gullypark.db*
+gullypark.db-journal
+
+gullypark.db
+gullypark.db-wal
+gullypark.db-shm
+
+# local tooling
+.claude/

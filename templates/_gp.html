@@ -1,0 +1,327 @@
+{# Shared client helpers (API, i18n, formatting). Included by base.html and driver.html. #}
+  <script nonce="{{ csp_nonce }}">
+    // Shared helpers for every GullyPark view.
+    const GP = {
+      I18N: {{ 'true' if i18n else 'false' }},   // does this page offer Hindi / Marathi?
+      lang: 'en',
+
+      // ---- strings used on more than one page ---------------------------
+      STR: {
+        en: {
+          tagline: 'Legal side-lane parking, live',
+          nav_driver: 'Driver', nav_attendant: 'Attendant', nav_resident: 'Resident',
+          nav_admin: 'NMC', nav_signboard: 'Sign',
+          v_car: 'car', v_bike: 'two-wheeler',
+          ago_now: 'just now', ago_min: '{n} min ago', ago_hr: '{n} hr ago', ago_day: '{n} d ago',
+          min_word: 'min',
+          your_lane: 'Your lane',
+          err_network: 'No network. Please check your connection.',
+          err_generic: 'Something went wrong.',
+          err_no_slots: 'No free slots left in this lane.',
+          err_lane_blocked: 'This lane is marked blocked right now.',
+          err_wrong_vehicle: 'This lane does not take that vehicle type.',
+          err_already_holding: 'You already have a spot on hold. Release it first.',
+          err_hold_closed: 'This hold has ended.',
+          err_lane_full: 'Lane is already full - free count is 0.',
+          err_lane_empty: 'Lane is already empty - all slots are free.',
+          err_rate_limited: 'Too many requests. Please wait a moment.',
+          err_too_many_holds: 'Too many bays are on hold from this connection. Release one or wait.',
+          err_key_required: 'This action needs the PIN.',
+          err_bad_key: 'Wrong PIN. Try again.',
+          err_admin_key_required: 'This action needs the NMC admin PIN.',
+          err_key_locked: 'Too many wrong PINs. Try again in a few minutes.',
+          key_title_staff: 'Attendant PIN', key_title_admin: 'NMC admin PIN',
+          key_help: 'Staff actions are locked. Enter the PIN you were given.',
+          key_ok: 'Unlock', key_cancel: 'Cancel',
+          res_gate_blocked: 'Gate or shop front blocked',
+          res_too_crowded: 'Too many outside vehicles',
+          res_nuisance: 'Noise or nuisance',
+          res_unsafe: 'Unsafe or poor lighting',
+          res_all_fine: 'All fine today'
+        },
+        hi: {
+          tagline: 'गली में वैध पार्किंग, अभी की जानकारी',
+          nav_driver: 'चालक', nav_attendant: 'अटेंडेंट', nav_resident: 'निवासी',
+          nav_admin: 'NMC', nav_signboard: 'बोर्ड',
+          v_car: 'कार', v_bike: 'दोपहिया',
+          ago_now: 'अभी', ago_min: '{n} मिनट पहले', ago_hr: '{n} घंटे पहले', ago_day: '{n} दिन पहले',
+          min_word: 'मिनट',
+          your_lane: 'आपकी गली',
+          err_network: 'नेटवर्क नहीं है। कृपया कनेक्शन जाँचें।',
+          err_generic: 'कुछ गड़बड़ हो गई।',
+          err_no_slots: 'इस गली में जगह खाली नहीं है।',
+          err_lane_blocked: 'यह गली अभी बंद है।',
+          err_wrong_vehicle: 'इस गली में इस गाड़ी की पार्किंग नहीं है।',
+          err_already_holding: 'आपने पहले से एक जगह रोकी है। पहले उसे छोड़ें।',
+          err_hold_closed: 'यह बुकिंग ख़त्म हो चुकी है।',
+          err_lane_full: 'गली पहले से भरी है - खाली जगह 0 है।',
+          err_lane_empty: 'गली पहले से खाली है - सारी जगह खाली है।',
+          err_rate_limited: 'बहुत ज़्यादा अनुरोध। कृपया थोड़ा रुकें।',
+          err_too_many_holds: 'इस कनेक्शन से बहुत जगहें रोकी गई हैं। एक छोड़ें या थोड़ा रुकें।',
+          err_key_required: 'इस काम के लिए PIN चाहिए।',
+          err_bad_key: 'PIN गलत है। फिर कोशिश करें।',
+          err_admin_key_required: 'इस काम के लिए NMC एडमिन PIN चाहिए।',
+          err_key_locked: 'कई बार गलत PIN डाला गया। कुछ मिनट बाद कोशिश करें।',
+          key_title_staff: 'अटेंडेंट PIN', key_title_admin: 'NMC एडमिन PIN',
+          key_help: 'कर्मचारियों के काम लॉक हैं। आपको दिया गया PIN डालें।',
+          key_ok: 'खोलें', key_cancel: 'रद्द करें',
+          res_gate_blocked: 'गेट या दुकान के सामने गाड़ी खड़ी है',
+          res_too_crowded: 'बाहर की बहुत ज़्यादा गाड़ियाँ',
+          res_nuisance: 'शोर या परेशानी',
+          res_unsafe: 'असुरक्षित या कम रोशनी',
+          res_all_fine: 'आज सब ठीक है'
+        },
+        mr: {
+          tagline: 'गल्लीत कायदेशीर पार्किंग, आत्ताची माहिती',
+          nav_driver: 'चालक', nav_attendant: 'अटेंडंट', nav_resident: 'रहिवासी',
+          nav_admin: 'NMC', nav_signboard: 'बोर्ड',
+          v_car: 'कार', v_bike: 'दुचाकी',
+          ago_now: 'आत्ताच', ago_min: '{n} मिनिटांपूर्वी', ago_hr: '{n} तासांपूर्वी', ago_day: '{n} दिवसांपूर्वी',
+          min_word: 'मिनिट',
+          your_lane: 'तुमची गल्ली',
+          err_network: 'नेटवर्क नाही. कृपया कनेक्शन तपासा.',
+          err_generic: 'काहीतरी चुकले.',
+          err_no_slots: 'या गल्लीत जागा रिकामी नाही.',
+          err_lane_blocked: 'ही गल्ली आत्ता बंद आहे.',
+          err_wrong_vehicle: 'या गल्लीत या गाडीसाठी पार्किंग नाही.',
+          err_already_holding: 'तुम्ही आधीच एक जागा राखली आहे. आधी ती सोडा.',
+          err_hold_closed: 'हे बुकिंग संपले आहे.',
+          err_lane_full: 'गल्ली आधीच भरली आहे - रिकामी जागा 0 आहे.',
+          err_lane_empty: 'गल्ली आधीच रिकामी आहे - सर्व जागा रिकाम्या आहेत.',
+          err_rate_limited: 'खूप जास्त विनंत्या. कृपया थोडा वेळ थांबा.',
+          err_too_many_holds: 'या कनेक्शनवरून खूप जागा राखल्या आहेत. एक सोडा किंवा थोडा वेळ थांबा.',
+          err_key_required: 'या कामासाठी PIN लागतो.',
+          err_bad_key: 'PIN चुकीचा आहे. पुन्हा प्रयत्न करा.',
+          err_admin_key_required: 'या कामासाठी NMC ॲडमिन PIN लागतो.',
+          err_key_locked: 'अनेक वेळा चुकीचा PIN टाकला. काही मिनिटांनी प्रयत्न करा.',
+          key_title_staff: 'अटेंडंट PIN', key_title_admin: 'NMC ॲडमिन PIN',
+          key_help: 'कर्मचाऱ्यांची कामे लॉक आहेत. तुम्हाला दिलेला PIN टाका.',
+          key_ok: 'उघडा', key_cancel: 'रद्द करा',
+          res_gate_blocked: 'गेट किंवा दुकानासमोर गाडी उभी आहे',
+          res_too_crowded: 'बाहेरच्या खूप गाड्या',
+          res_nuisance: 'आवाज किंवा त्रास',
+          res_unsafe: 'असुरक्षित किंवा कमी प्रकाश',
+          res_all_fine: 'आज सर्व ठीक आहे'
+        }
+      },
+
+      // ---- known data values (badges) in Hindi / Marathi -----------------
+      VAL: {
+        hi: {
+          'NMC Approved Free Zone': 'NMC मान्य - मुफ़्त',
+          'NMC Approved (₹10/hr)': 'NMC मान्य (₹10/घंटा)',
+          'SUV & Sedan Safe': 'SUV और सेडान के लिए ठीक',
+          'All Vehicles Safe': 'सभी गाड़ियों के लिए ठीक',
+          'Sedan Safe': 'सेडान के लिए ठीक',
+          'Hatchback / Compact Only': 'सिर्फ़ छोटी कार',
+          'Two-Wheelers Only': 'सिर्फ़ दोपहिया'
+        },
+        mr: {
+          'NMC Approved Free Zone': 'NMC मान्य - मोफत',
+          'NMC Approved (₹10/hr)': 'NMC मान्य (₹10/तास)',
+          'SUV & Sedan Safe': 'SUV आणि सेडानसाठी योग्य',
+          'All Vehicles Safe': 'सर्व गाड्यांसाठी योग्य',
+          'Sedan Safe': 'सेडानसाठी योग्य',
+          'Hatchback / Compact Only': 'फक्त लहान कार',
+          'Two-Wheelers Only': 'फक्त दुचाकी'
+        }
+      },
+
+      t(key, vars) {
+        let text = (GP.STR[GP.lang] || {})[key];
+        if (text === undefined) text = GP.STR.en[key];
+        if (text === undefined) return key;
+        return text.replace(/\{(\w+)\}/g, function (match, name) {
+          return (vars && vars[name] !== undefined) ? vars[name] : match;
+        });
+      },
+      tv(value) { return (GP.VAL[GP.lang] || {})[value] || value; },
+      walk(text) { return GP.lang === 'en' ? text : String(text).replace('min', GP.t('min_word')); },
+      addStrings(pack) {
+        Object.keys(pack).forEach(function (lang) {
+          GP.STR[lang] = Object.assign(GP.STR[lang] || {}, pack[lang]);
+        });
+        GP.applyI18n();
+      },
+      applyI18n() {
+        document.documentElement.lang = GP.lang;
+        document.querySelectorAll('[data-i18n]').forEach(function (el) {
+          el.textContent = GP.t(el.dataset.i18n);
+        });
+        document.querySelectorAll('[data-lang]').forEach(function (el) {
+          const on = el.dataset.lang === GP.lang;
+          el.setAttribute('aria-pressed', on ? 'true' : 'false');
+          el.style.background = on ? '#ffffff' : 'transparent';
+          el.style.color = on ? '#0f172a' : '#e2e8f0';
+        });
+      },
+      setLang(lang) {
+        if (!GP.STR[lang]) return;
+        GP.lang = lang;
+        try { localStorage.setItem('gp_lang', lang); } catch (e) { /* ignore */ }
+        GP.applyI18n();
+        window.dispatchEvent(new Event('gp:lang'));   // pages re-render on this
+      },
+
+      // ---- staff PIN ---------------------------------------------------------
+      // Only attendant and NMC actions need one; drivers and residents never do.
+      // An attendant's own phone remembers it; the NMC page forgets it when the
+      // tab closes.
+      KEY_PERSIST: {{ 'true' if active == 'attendant' else 'false' }},
+      key() {
+        try { return sessionStorage.getItem('gp_key') || localStorage.getItem('gp_key') || ''; }
+        catch (e) { return GP._key || ''; }
+      },
+      setKey(value) {
+        GP._key = value || '';
+        try {
+          sessionStorage.removeItem('gp_key');
+          if (!value || GP.KEY_PERSIST) localStorage.removeItem('gp_key');
+          if (value) (GP.KEY_PERSIST ? localStorage : sessionStorage).setItem('gp_key', value);
+        } catch (e) { /* private mode: kept in memory for this page only */ }
+      },
+      // One PIN box at a time; resolves to the PIN, or null if cancelled.
+      askKey(role, code) {
+        if (GP._asking) return GP._asking;
+        GP._asking = new Promise(function (resolve) {
+          function el(tag, css, text) {
+            const node = document.createElement(tag);
+            node.style.cssText = css;
+            if (text !== undefined) node.textContent = text;
+            return node;
+          }
+          const veil = el('div', 'position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:1rem;background:rgba(4,6,10,0.8)');
+          veil.id = 'gp-key';
+          veil.setAttribute('role', 'dialog');
+          veil.setAttribute('aria-modal', 'true');
+          const form = el('form', 'width:min(100%,21rem);padding:1.25rem;border-radius:1rem;background:#11151E;border:1px solid rgba(255,255,255,0.16);color:#E8EBF2;font:500 0.95rem/1.4 system-ui,sans-serif;box-shadow:0 30px 80px rgba(0,0,0,0.6)');
+          const title = GP.t(role === 'admin' ? 'key_title_admin' : 'key_title_staff');
+          veil.setAttribute('aria-label', title);
+          const wrong = code === 'bad_key' || code === 'admin_key_required';
+          form.appendChild(el('h2', 'margin:0;font-size:1.15rem;font-weight:800', title));
+          form.appendChild(el('p', 'margin:0.35rem 0 0;font-size:0.85rem;color:' + (wrong ? '#FDA4AF' : '#9BA4B6'),
+            GP.t(wrong ? 'err_' + code : 'key_help')));
+          const input = el('input', 'box-sizing:border-box;width:100%;margin-top:0.9rem;padding:0.75rem;font-size:1.4rem;letter-spacing:0.3em;text-align:center;border-radius:0.75rem;border:1px solid rgba(255,255,255,0.22);background:#0B0E14;color:inherit');
+          input.type = 'password';
+          input.inputMode = 'numeric';
+          input.autocomplete = 'off';
+          input.maxLength = 128;
+          input.setAttribute('aria-label', title);
+          form.appendChild(input);
+          const row = el('div', 'display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;margin-top:0.9rem');
+          const button = 'min-height:48px;border-radius:0.75rem;font:800 0.95rem system-ui,sans-serif;cursor:pointer;';
+          const cancel = el('button', button + 'background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.16);color:inherit', GP.t('key_cancel'));
+          cancel.type = 'button';
+          const ok = el('button', button + 'background:#FACC15;border:1px solid #FACC15;color:#1A1300', GP.t('key_ok'));
+          ok.type = 'submit';
+          row.appendChild(cancel);
+          row.appendChild(ok);
+          form.appendChild(row);
+          veil.appendChild(form);
+          function onKey(event) { if (event.key === 'Escape') { event.stopPropagation(); done(null); } }
+          function done(value) {
+            document.removeEventListener('keydown', onKey, true);
+            veil.remove();
+            GP._asking = null;
+            resolve(value);
+          }
+          form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            const value = input.value.trim();
+            if (value) done(value);
+          });
+          cancel.addEventListener('click', function () { done(null); });
+          document.addEventListener('keydown', onKey, true);
+          document.body.appendChild(veil);
+          input.focus();
+        });
+        return GP._asking;
+      },
+      isLocked(err) {
+        return !!err && (err.code === 'key_required' || err.code === 'bad_key' || err.code === 'admin_key_required');
+      },
+
+      // quiet = true never opens the PIN box (background polling).
+      async api(path, method, body, quiet) {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await GP.send(path, method, body);
+          } catch (err) {
+            if (!GP.isLocked(err) || quiet || attempt >= 2) throw err;
+            if (err.code === 'bad_key') GP.setKey('');
+            const key = await GP.askKey(err.data && err.data.role, err.code);
+            if (!key) throw err;
+            GP.setKey(key);
+          }
+        }
+      },
+      async send(path, method, body) {
+        const opt = { method: method || 'GET', headers: { 'Accept': 'application/json' } };
+        const key = GP.key();
+        if (key && /^\/(?!\/)/.test(path)) opt.headers['X-GullyPark-Key'] = key;   // this server only
+        if (body !== undefined) {
+          opt.headers['Content-Type'] = 'application/json';
+          opt.body = JSON.stringify(body);
+        }
+        let res;
+        try {
+          res = await fetch(path, opt);
+        } catch (e) {
+          throw { status: 0, code: 'network', detail: GP.STR.en.err_network };
+        }
+        let data = null;
+        try { data = await res.json(); } catch (e) { /* empty body */ }
+        if (!res.ok) {
+          const detail = (data && typeof data.detail === 'string') ? data.detail : GP.STR.en.err_generic;
+          throw { status: res.status, code: (data && data.code) || 'generic', detail: detail, data: data };
+        }
+        return data;
+      },
+      // Error text in the user's language when we know the error code.
+      errText(err) {
+        const key = 'err_' + (err && err.code);
+        if (GP.STR.en[key] !== undefined) return GP.t(key);
+        return (err && err.detail) || GP.t('err_generic');
+      },
+      esc(value) {
+        return String(value).replace(/[&<>"']/g, function (c) {
+          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+      },
+      ago(seconds) {
+        if (seconds < 60) return GP.t('ago_now');
+        if (seconds < 3600) return GP.t('ago_min', { n: Math.floor(seconds / 60) });
+        if (seconds < 86400) return GP.t('ago_hr', { n: Math.floor(seconds / 3600) });
+        return GP.t('ago_day', { n: Math.floor(seconds / 86400) });
+      },
+      mmss(seconds) {
+        const s = Math.max(0, Math.floor(seconds));
+        return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+      },
+      toast(message, kind) {
+        const box = document.getElementById('toast');
+        const tone = kind === 'error' ? 'error' : kind === 'ok' ? 'ok' : '';
+        box.innerHTML = '<div class="gp-toast ' + tone + '">' + GP.esc(message) + '</div>';
+        clearTimeout(GP._toastTimer);
+        GP._toastTimer = setTimeout(function () { box.innerHTML = ''; }, 3500);
+      },
+      buzz() { if (navigator.vibrate) navigator.vibrate(25); }
+    };
+
+    // Pick the language: saved choice, else the phone's language, else English.
+    (function () {
+      if (!GP.I18N) return;   // officials' pages stay in English
+      let lang = null;
+      try { lang = localStorage.getItem('gp_lang'); } catch (e) { /* ignore */ }
+      if (!GP.STR[lang]) {
+        const nav = (navigator.language || 'en').toLowerCase();
+        lang = nav.indexOf('mr') === 0 ? 'mr' : nav.indexOf('hi') === 0 ? 'hi' : 'en';
+      }
+      GP.lang = lang;
+      GP.applyI18n();
+      document.addEventListener('click', function (event) {
+        const el = event.target.closest('[data-lang]');
+        if (el) GP.setLang(el.dataset.lang);
+      });
+    })();
+  </script>

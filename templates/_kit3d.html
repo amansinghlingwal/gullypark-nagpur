@@ -1,0 +1,396 @@
+{# The procedural vehicle and street-furniture kit for the 3D view. Every model
+   is built from code (prisms, boxes, wheels): nothing is downloaded. Included
+   by driver.html before _scene3d.html, which calls window.GPKit(THREE). #}
+<script nonce="{{ csp_nonce }}">
+{% raw %}
+window.GPKit = function (THREE) {
+  'use strict';
+
+  function rgb(hex) { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; }
+  function lerp(a, b, k) { return a + (b - a) * k; }
+
+  const GLASS = rgb('#18222F'), TYRE = rgb('#0A0B0E'), ALLOY = rgb('#A7B0BF'), TRIM = rgb('#15171C');
+  const CHROME = rgb('#CBD3DE'), HEAD = rgb('#FFF1CF'), TAIL = rgb('#FF1F3A'), PLATE = rgb('#E9ECF0');
+  const SEAT = rgb('#1C1A1A'), STEEL = rgb('#5B6472');
+  const PAINT_GLOW = 0.1;       // a little self-light so paint colours read at night
+
+  // ---------------------------------------------------------- geometry writer
+  // Flat-shaded triangles with a colour and a "glow" (self-light) per vertex.
+  class Part {
+    constructor() { this.p = []; this.n = []; this.c = []; this.g = []; }
+
+    // One triangle. (hx, hy, hz) points away from the solid: the triangle is
+    // wound so that it faces that way, which keeps every builder below simple.
+    tri(a, b, c, col, glow, hx, hy, hz) {
+      const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+      const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len < 1e-9) return this;
+      nx /= len; ny /= len; nz /= len;
+      if (nx * hx + ny * hy + nz * hz < 0) { const t = b; b = c; c = t; nx = -nx; ny = -ny; nz = -nz; }
+      this.p.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      for (let i = 0; i < 3; i++) {
+        this.n.push(nx, ny, nz);
+        this.c.push(col[0], col[1], col[2]);
+        this.g.push(glow || 0);
+      }
+      return this;
+    }
+    quad(a, b, c, d, col, glow, hx, hy, hz) {
+      return this.tri(a, b, c, col, glow, hx, hy, hz).tri(a, c, d, col, glow, hx, hy, hz);
+    }
+
+    // Axis-aligned box centred on (x, y, z). The underside is left out unless
+    // asked for: vehicles are never seen from below.
+    box(w, h, d, x, y, z, col, glow, bottom) {
+      const x0 = x - w / 2, x1 = x + w / 2, y0 = y - h / 2, y1 = y + h / 2, z0 = z - d / 2, z1 = z + d / 2;
+      this.quad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1], col, glow, 1, 0, 0);
+      this.quad([x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1], col, glow, -1, 0, 0);
+      this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], col, glow, 0, 0, 1);
+      this.quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], col, glow, 0, 0, -1);
+      this.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], col, glow, 0, 1, 0);
+      if (bottom) this.quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], col, glow, 0, -1, 0);
+      return this;
+    }
+
+    // A convex side profile [[z, y], ...] swept across the vehicle's width.
+    // `hw` is the half width, or a function (z, y) -> half width for bodies
+    // that taper. `faces[i]` restyles the face between point i and i + 1 as
+    // [colour, glow]; `faces.cap` restyles the two sides.
+    prism(pts, hw, col, glow, faces, x) {
+      faces = faces || {}; x = x || 0;
+      const half = typeof hw === 'function' ? hw : function () { return hw; };
+      let cz = 0, cy = 0;
+      pts.forEach(function (p) { cz += p[0] / pts.length; cy += p[1] / pts.length; });
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const a = pts[i], b = pts[(i + 1) % n], ha = half(a[0], a[1]), hb = half(b[0], b[1]);
+        const style = faces[i] || [col, glow];
+        this.quad([x - ha, a[1], a[0]], [x + ha, a[1], a[0]], [x + hb, b[1], b[0]], [x - hb, b[1], b[0]],
+                  style[0], style[1], 0, (a[1] + b[1]) / 2 - cy, (a[0] + b[0]) / 2 - cz);
+      }
+      const cap = faces.cap || [col, glow];
+      for (let side = -1; side <= 1; side += 2) {
+        for (let i = 1; i < n - 1; i++) {
+          const a = pts[0], b = pts[i], c = pts[i + 1];
+          this.tri([x + side * half(a[0], a[1]), a[1], a[0]], [x + side * half(b[0], b[1]), b[1], b[0]],
+                   [x + side * half(c[0], c[1]), c[1], c[0]], cap[0], cap[1], side, 0, 0);
+        }
+      }
+      return this;
+    }
+
+    // A wheel on an axle along X: dark tyre with a lighter hub on the side(s)
+    // that can be seen (side = +1 / -1, or 0 for both, as on a two-wheeler).
+    wheel(x, y, z, r, w, side, hub) {
+      const N = 10, hubR = r * 0.6;
+      hub = hub || ALLOY;
+      for (let i = 0; i < N; i++) {
+        const a0 = i / N * Math.PI * 2, a1 = (i + 1) / N * Math.PI * 2;
+        const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+        const mc = Math.cos((a0 + a1) / 2), ms = Math.sin((a0 + a1) / 2);
+        this.quad([x - w / 2, y + r * s0, z + r * c0], [x + w / 2, y + r * s0, z + r * c0],
+                  [x + w / 2, y + r * s1, z + r * c1], [x - w / 2, y + r * s1, z + r * c1], TYRE, 0, 0, ms, mc);
+        for (let s = -1; s <= 1; s += 2) {
+          if (side && s !== side) continue;
+          const fx = x + s * w / 2;
+          this.quad([fx, y + r * s0, z + r * c0], [fx, y + r * s1, z + r * c1],
+                    [fx, y + hubR * s1, z + hubR * c1], [fx, y + hubR * s0, z + hubR * c0], TYRE, 0, s, 0, 0);
+          this.tri([fx + s * 0.012, y, z], [fx + s * 0.012, y + hubR * s0, z + hubR * c0],
+                   [fx + s * 0.012, y + hubR * s1, z + hubR * c1], hub, 0.05, s, 0, 0);
+        }
+      }
+      return this;
+    }
+
+    // The upper half of a disc on the body side: reads as a wheel arch.
+    arch(x, y, z, r, side, col) {
+      const N = 6;
+      for (let i = 0; i < N; i++) {
+        const a0 = i / N * Math.PI, a1 = (i + 1) / N * Math.PI;
+        this.tri([x, y, z], [x, y + r * Math.sin(a0), z + r * Math.cos(a0)],
+                 [x, y + r * Math.sin(a1), z + r * Math.cos(a1)], col, 0, side, 0, 0);
+      }
+      return this;
+    }
+
+    // A tube with `sides` flat sides swept along a path in the XY plane.
+    sweep(path, radii, sides, col, glow) {
+      const rings = path.map(function (pt, i) {
+        const prev = path[Math.max(0, i - 1)], next = path[Math.min(path.length - 1, i + 1)];
+        let tx = next[0] - prev[0], ty = next[1] - prev[1];
+        const tl = Math.hypot(tx, ty) || 1;
+        tx /= tl; ty /= tl;
+        const r = typeof radii === 'number' ? radii : radii[i];
+        const ring = [];
+        for (let k = 0; k < sides; k++) {
+          const a = k / sides * Math.PI * 2;
+          ring.push([pt[0] - ty * Math.cos(a) * r, pt[1] + tx * Math.cos(a) * r, (pt[2] || 0) + Math.sin(a) * r]);
+        }
+        return ring;
+      });
+      for (let i = 0; i < rings.length - 1; i++) {
+        for (let k = 0; k < sides; k++) {
+          const a = rings[i][k], b = rings[i][(k + 1) % sides], c = rings[i + 1][(k + 1) % sides], d = rings[i + 1][k];
+          const mx = (a[0] + b[0] + c[0] + d[0]) / 4 - (path[i][0] + path[i + 1][0]) / 2;
+          const my = (a[1] + b[1] + c[1] + d[1]) / 4 - (path[i][1] + path[i + 1][1]) / 2;
+          const mz = (a[2] + b[2] + c[2] + d[2]) / 4 - ((path[i][2] || 0) + (path[i + 1][2] || 0)) / 2;
+          this.quad(a, b, c, d, col, glow, mx, my, mz);
+        }
+      }
+      return this;
+    }
+
+    // A faceted blob (for foliage): an icosahedron with nudged corners.
+    blob(x, y, z, r, cols, seed) {
+      const src = new THREE.IcosahedronGeometry(1, 0).attributes.position;
+      const nudge = function (i) {
+        const vx = src.getX(i), vy = src.getY(i), vz = src.getZ(i);
+        const h = Math.sin(vx * 12.9898 + vy * 78.233 + vz * 37.719 + seed) * 43758.5453;
+        const k = r * (0.84 + 0.32 * (h - Math.floor(h)));
+        return [x + vx * k, y + vy * k * 0.92, z + vz * k];
+      };
+      for (let i = 0; i < src.count; i += 3) {
+        const a = nudge(i), b = nudge(i + 1), c = nudge(i + 2);
+        const my = (a[1] + b[1] + c[1]) / 3 - y;
+        const col = cols[(i / 3 + (my > 0 ? 1 : 0)) % cols.length | 0];
+        this.tri(a, b, c, col, 0.03, (a[0] + b[0] + c[0]) / 3 - x, my, (a[2] + b[2] + c[2]) / 3 - z);
+      }
+      return this;
+    }
+
+    geometry() {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+      geo.setAttribute('glow', new THREE.Float32BufferAttribute(this.g, 1));
+      geo.userData.keep = true;                 // shared for the life of the page
+      geo.userData.triangles = this.p.length / 9;
+      return geo;
+    }
+  }
+
+  // One material for every model. Lambert lighting plus the per-vertex glow,
+  // so headlights, tail lights and lamp heads shine without extra draw calls.
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+  material.onBeforeCompile = function (shader) {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float glow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = glow;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vGlow;')
+      .replace('#include <emissivemap_fragment>',
+               '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow;');
+  };
+  material.customProgramCacheKey = function () { return 'gullypark-glow'; };
+
+  function finish(part, info) {
+    const mesh = new THREE.Mesh(part.geometry(), material);
+    mesh.userData = info;
+    return mesh;
+  }
+
+  // ------------------------------------------------- shared four-wheeler body
+  // s.body / s.cabin are side profiles; everything else hangs off them.
+  function fourWheeler(part, s) {
+    const paint = s.paint, hw = s.hw;
+    part.prism(s.body, hw, paint, PAINT_GLOW);
+    const belt = s.cabin[0][1], roof = s.cabin[1][1];
+    const cabinHalf = function (z, y) { return lerp(hw - 0.05, hw - s.tumble, Math.min(1, Math.max(0, (y - belt) / (roof - belt)))); };
+    part.prism(s.cabin, cabinHalf, GLASS, 0.02, { 1: [paint, PAINT_GLOW] });
+    // pillars between the side windows
+    (s.pillars || []).forEach(function (z) {
+      for (let side = -1; side <= 1; side += 2) {
+        part.quad([side * (hw - 0.045), belt, z - 0.05], [side * (hw - 0.045), belt, z + 0.05],
+                  [side * (hw - s.tumble + 0.006), roof - 0.01, z + 0.05], [side * (hw - s.tumble + 0.006), roof - 0.01, z - 0.05],
+                  paint, PAINT_GLOW, side, 0.2, 0);
+      }
+    });
+    const front = s.front, rear = s.rear;
+    part.box(2 * hw + 0.04, 0.15, 0.16, 0, s.clear + 0.1, front - 0.05, TRIM, 0);          // bumpers
+    part.box(2 * hw + 0.04, 0.15, 0.16, 0, s.clear + 0.1, rear + 0.05, TRIM, 0);
+    part.box(hw * 1.05, 0.12, 0.05, 0, s.lightY - 0.02, front + 0.012, TRIM, 0);            // grille
+    part.box(0.44, 0.1, 0.04, 0, s.clear + 0.12, front + 0.04, PLATE, 0.12);                // plates
+    part.box(0.44, 0.1, 0.04, 0, s.tailY - 0.2, rear - 0.04, PLATE, 0.12);
+    for (let side = -1; side <= 1; side += 2) {
+      part.box(0.36, 0.12, 0.1, side * (hw - 0.22), s.lightY, front - 0.01, HEAD, 1.7);     // headlights
+      part.box(0.34, 0.12, 0.09, side * (hw - 0.2), s.tailY, rear + 0.015, TAIL, 1.5);      // tail lights
+      part.box(0.13, 0.09, 0.12, side * (hw + 0.06), belt + 0.07, s.cabin[0][0] - 0.12, s.mirror || paint, PAINT_GLOW);
+      s.wheels.forEach(function (z) {
+        part.arch(side * (hw + 0.004), s.r, z, s.r + s.archGap, side, TRIM);
+        part.wheel(side * (hw - 0.07), s.r, z, s.r, 0.2, side);
+      });
+    }
+    return part;
+  }
+
+  // ------------------------------------------------------------- hatchback
+  // Sloped rear hatch, short sculpted bonnet, accent skirts, lip and spoiler.
+  function createHatchback(color, accentColor) {
+    const paint = rgb(color), accent = rgb(accentColor || color), part = new Part();
+    fourWheeler(part, {
+      paint: paint, mirror: accent, hw: 0.84, tumble: 0.2, clear: 0.28, r: 0.31, archGap: 0.08,
+      front: 1.9, rear: -1.9, lightY: 0.68, tailY: 0.84, wheels: [1.22, -1.2], pillars: [-0.32],
+      body: [[-1.84, 0.28], [1.82, 0.28], [1.9, 0.48], [1.86, 0.72], [0.98, 0.9], [-1.86, 0.92], [-1.9, 0.56]],
+      cabin: [[0.98, 0.9], [0.36, 1.47], [-1.3, 1.5], [-1.86, 0.93]]
+    });
+    part.box(1.36, 0.05, 0.26, 0, 1.53, -1.38, accent, PAINT_GLOW);                        // roof spoiler
+    part.box(1.3, 0.06, 0.1, 0, 0.33, 1.9, accent, PAINT_GLOW);                            // front lip
+    for (let side = -1; side <= 1; side += 2) {
+      part.box(0.05, 0.1, 2.0, side * 0.85, 0.36, 0.0, accent, PAINT_GLOW);                // side skirts
+      part.box(0.1, 0.08, 0.06, side * 0.5, 0.42, 1.93, HEAD, 1.2);                        // fog lamps
+    }
+    return finish(part, { kind: 'hatch', length: 3.8, width: 1.7, trail: 1.5 });
+  }
+
+  // ----------------------------------------------------------------- sedan
+  // Three boxes: bonnet, cabin and a separate boot deck.
+  function createSedan(color) {
+    const paint = rgb(color), part = new Part();
+    fourWheeler(part, {
+      paint: paint, hw: 0.88, tumble: 0.22, clear: 0.27, r: 0.32, archGap: 0.08,
+      front: 2.28, rear: -2.28, lightY: 0.66, tailY: 0.8, wheels: [1.42, -1.38], pillars: [-0.18],
+      body: [[-2.2, 0.27], [2.18, 0.27], [2.28, 0.46], [2.22, 0.7], [0.92, 0.86], [-1.42, 0.92], [-2.22, 0.88], [-2.28, 0.54]],
+      cabin: [[0.92, 0.86], [0.28, 1.4], [-0.82, 1.42], [-1.44, 0.92]]
+    });
+    part.box(1.5, 0.03, 0.05, 0, 0.9, -2.2, CHROME, 0.05);                                 // boot-lid strip
+    part.box(1.0, 0.03, 0.04, 0, 0.72, 2.27, CHROME, 0.05);                                // grille bar
+    return finish(part, { kind: 'sedan', length: 4.56, width: 1.78, trail: 1.55 });
+  }
+
+  // ------------------------------------------------------------------- SUV
+  // Tall, upright cabin, ground clearance, roof rails and dark arch cladding.
+  function createSUV(color) {
+    const paint = rgb(color), part = new Part();
+    fourWheeler(part, {
+      paint: paint, hw: 0.93, tumble: 0.16, clear: 0.42, r: 0.39, archGap: 0.13,
+      front: 2.26, rear: -2.26, lightY: 0.9, tailY: 1.02, wheels: [1.36, -1.34], pillars: [-0.25, -1.3],
+      body: [[-2.2, 0.42], [2.16, 0.42], [2.26, 0.66], [2.22, 0.98], [1.02, 1.1], [-2.22, 1.12], [-2.27, 0.7]],
+      cabin: [[1.02, 1.1], [0.5, 1.74], [-1.98, 1.77], [-2.22, 1.13]]
+    });
+    for (let side = -1; side <= 1; side += 2) {
+      part.box(0.06, 0.05, 1.9, side * 0.66, 1.84, -0.74, CHROME, 0.06);                   // roof rails
+      part.box(0.05, 0.07, 0.07, side * 0.66, 1.8, 0.12, CHROME, 0.06);
+      part.box(0.05, 0.07, 0.07, side * 0.66, 1.8, -1.6, CHROME, 0.06);
+      part.box(0.05, 0.18, 4.2, side * 0.94, 0.52, 0.0, TRIM, 0);                          // lower cladding
+    }
+    part.box(1.0, 0.07, 0.08, 0, 0.47, 2.27, CHROME, 0.05);                                // skid plate
+    return finish(part, { kind: 'suv', length: 4.54, width: 1.88, trail: 1.65 });
+  }
+
+  // --------------------------------------------------------- auto-rickshaw
+  // Green body, yellow canopy, one front wheel under a mudguard, open sides.
+  function createAutoRickshaw() {
+    const green = rgb('#178A45'), yellow = rgb('#F2C230'), dark = rgb('#0F3D24'), part = new Part();
+    part.box(1.32, 0.62, 1.75, 0, 0.61, -0.43, green, PAINT_GLOW);                         // passenger tub
+    const nose = function (z) { return lerp(0.66, 0.3, Math.min(1, Math.max(0, (z - 0.45) / 0.82))); };
+    part.prism([[0.45, 0.3], [1.2, 0.4], [1.27, 0.68], [0.8, 0.94], [0.45, 0.92]], nose, green, PAINT_GLOW);
+    part.box(1.34, 0.08, 1.72, 0, 0.95, -0.43, dark, 0.04);                                // waist rail
+    part.prism([[0.82, 0.94], [0.9, 0.94], [0.62, 1.58], [0.54, 1.58]], 0.52, GLASS, 0.03);  // raked windscreen
+    for (let side = -1; side <= 1; side += 2) {
+      part.prism([[0.8, 0.94], [0.88, 0.94], [0.6, 1.58], [0.52, 1.58]], 0.03, TRIM, 0, null, side * 0.54);
+      part.box(0.05, 0.6, 0.05, side * 0.63, 1.27, -0.18, TRIM, 0);                        // canopy posts
+      part.box(0.05, 0.6, 0.05, side * 0.63, 1.27, -1.26, TRIM, 0);
+      part.wheel(side * 0.6, 0.24, -0.82, 0.24, 0.13, side, STEEL);
+      part.box(0.16, 0.1, 0.05, side * 0.48, 0.74, -1.32, TAIL, 1.4);
+    }
+    part.prism([[0.66, 1.52], [0.6, 1.66], [0.3, 1.76], [-1.1, 1.78], [-1.36, 1.64], [-1.36, 1.52]], 0.69, yellow, PAINT_GLOW);
+    part.box(1.3, 0.56, 0.05, 0, 1.25, -1.31, yellow, PAINT_GLOW);                         // canopy back
+    part.box(0.66, 0.24, 0.03, 0, 1.3, -1.345, GLASS, 0.02);
+    part.box(1.16, 0.4, 0.34, 0, 0.98, -1.02, SEAT, 0);                                    // bench
+    part.box(0.5, 0.12, 0.4, 0, 0.98, 0.12, SEAT, 0);                                      // driver's seat
+    part.wheel(0, 0.24, 1.02, 0.24, 0.12, 0, STEEL);
+    part.prism([[0.74, 0.47], [0.84, 0.54], [1.02, 0.57], [1.22, 0.53], [1.3, 0.46]], 0.1, green, PAINT_GLOW);   // front mudguard
+    part.box(0.2, 0.16, 0.08, 0, 0.78, 1.25, HEAD, 1.8);                                   // single headlight
+    part.box(0.5, 0.04, 0.05, 0, 1.0, 0.72, TRIM, 0);                                      // handlebar
+    part.box(0.38, 0.09, 0.03, 0, 0.5, -1.32, PLATE, 0.1);
+    return finish(part, { kind: 'auto', length: 2.7, width: 1.36, trail: 1.0 });
+  }
+
+  // ------------------------------------------------------------ two-wheelers
+  // type 'scooter': step-through shell, floorboard, apron and handlebars.
+  // type 'motorcycle': commuter bike with tank, exposed frame, spoked wheels.
+  function createTwoWheeler(type, color) {
+    const paint = rgb(color), part = new Part();
+    if (type === 'scooter') {
+      part.wheel(0, 0.22, 0.62, 0.22, 0.11, 0, STEEL);
+      part.wheel(0, 0.22, -0.6, 0.22, 0.12, 0, STEEL);
+      part.box(0.34, 0.07, 0.56, 0, 0.3, 0.08, TRIM, 0);                                   // floorboard
+      part.prism([[0.34, 0.27], [0.46, 0.27], [0.68, 0.96], [0.56, 0.96]], 0.2, paint, PAINT_GLOW);   // leg shield
+      part.prism([[0.4, 0.45], [0.62, 0.53], [0.86, 0.45]], 0.09, paint, PAINT_GLOW);  // front mudguard
+      part.prism([[-0.92, 0.44], [-0.16, 0.32], [-0.1, 0.6], [-0.26, 0.72], [-0.9, 0.7]], 0.2, paint, PAINT_GLOW);
+      part.box(0.3, 0.09, 0.64, 0, 0.78, -0.5, SEAT, 0);
+      part.box(0.6, 0.05, 0.06, 0, 1.03, 0.58, TRIM, 0);                                   // handlebars
+      part.box(0.2, 0.14, 0.1, 0, 0.98, 0.64, paint, PAINT_GLOW);
+      part.box(0.13, 0.1, 0.05, 0, 0.86, 0.7, HEAD, 1.8);
+      part.box(0.14, 0.07, 0.04, 0, 0.62, -0.92, TAIL, 1.5);
+      part.box(0.05, 0.1, 0.05, 0.27, 1.1, 0.56, TRIM, 0).box(0.05, 0.1, 0.05, -0.27, 1.1, 0.56, TRIM, 0);
+      return finish(part, { kind: 'scooter', length: 1.84, width: 0.62, trail: 0.42 });
+    }
+    const spoke = rgb('#8C96A6');
+    part.wheel(0, 0.3, 0.7, 0.3, 0.09, 0, spoke);
+    part.wheel(0, 0.3, -0.68, 0.3, 0.1, 0, spoke);
+    part.box(0.24, 0.26, 0.36, 0, 0.44, 0.02, STEEL, 0);                                   // engine
+    part.prism([[0.5, 0.92], [0.56, 0.92], [0.76, 0.3], [0.7, 0.3]], 0.06, STEEL, 0);       // front fork
+    part.prism([[0.44, 0.84], [0.5, 0.84], [0.16, 0.5], [0.1, 0.5]], 0.035, TRIM, 0);       // frame down tube
+    part.prism([[-0.12, 0.72], [-0.06, 0.72], [-0.62, 0.36], [-0.68, 0.36]], 0.03, TRIM, 0);  // rear stay
+    part.prism([[0.46, 0.72], [0.4, 0.92], [0.02, 0.95], [-0.14, 0.76]], 0.17, paint, PAINT_GLOW);  // fuel tank
+    part.box(0.26, 0.08, 0.72, 0, 0.84, -0.48, SEAT, 0);
+    part.prism([[-0.74, 0.8], [-0.98, 0.88], [-0.96, 0.76], [-0.74, 0.7]], 0.12, paint, PAINT_GLOW);  // tail cowl
+    part.prism([[0.48, 0.61], [0.72, 0.69], [0.94, 0.6]], 0.07, paint, PAINT_GLOW);     // front mudguard
+    part.box(0.62, 0.05, 0.06, 0, 1.03, 0.5, TRIM, 0);                                     // handlebars
+    part.box(0.16, 0.16, 0.12, 0, 0.9, 0.6, HEAD, 1.8);                                    // round headlamp
+    part.box(0.12, 0.07, 0.04, 0, 0.8, -1.0, TAIL, 1.5);
+    part.box(0.07, 0.07, 0.62, 0.16, 0.3, -0.4, CHROME, 0.05);                             // exhaust
+    return finish(part, { kind: 'moto', length: 2.0, width: 0.64, trail: 0.42 });
+  }
+
+  // --------------------------------------------------------- street furniture
+  // A curved metal lamp post. It stands at the origin and reaches along +X;
+  // LAMP_HEAD is where the light comes from.
+  const LAMP_HEAD = [1.62, 5.28, 0];
+  function createStreetlamp() {
+    const metal = rgb('#4A5568'), part = new Part();
+    part.sweep([[0, 0], [0, 0.5]], [0.15, 0.11], 6, rgb('#2D3442'), 0);
+    part.sweep([[0, 0.5], [0, 4.5], [0.14, 5.05], [0.55, 5.36], [1.1, 5.44], [1.7, 5.4]],
+               [0.1, 0.075, 0.07, 0.065, 0.06, 0.055], 6, metal, 0.02);
+    part.box(0.56, 0.1, 0.24, LAMP_HEAD[0], 5.37, 0, metal, 0.02);
+    part.box(0.46, 0.04, 0.18, LAMP_HEAD[0], 5.31, 0, rgb('#FFE2A6'), 2.4, true);
+    return finish(part, { kind: 'lamp' });
+  }
+
+  // A low-poly tree: faceted dark-green crown on a short trunk.
+  function createTree() {
+    const greens = [rgb('#14532D'), rgb('#166534'), rgb('#1B4D2E'), rgb('#226B3A')], part = new Part();
+    part.sweep([[0, 0], [0, 1.7]], [0.16, 0.11], 5, rgb('#3B2A1E'), 0);
+    part.blob(0, 2.55, 0, 1.25, greens, 1.7);
+    part.blob(0.42, 3.4, 0.2, 0.82, greens, 5.1);
+    part.blob(-0.5, 3.05, -0.3, 0.7, greens, 9.3);
+    return finish(part, { kind: 'tree' });
+  }
+
+  // ------------------------------------------------------------- the fleet
+  // Colourways taken from the reference kit. Each one is its own geometry so a
+  // whole street of them is still one instanced draw call per colourway.
+  const models = {
+    hatch: [createHatchback('#17A6B8', '#F08A24'), createHatchback('#E4E7EC', '#30363F'),
+            createHatchback('#D8342C', '#1B1D22'), createHatchback('#F2B711', '#22252B')],
+    sedan: [createSedan('#2F4F8F'), createSedan('#D9DDE3'), createSedan('#8E97A6'), createSedan('#23272F')],
+    suv: [createSUV('#A3262E'), createSUV('#E6E8EC'), createSUV('#3A4250')],
+    auto: [createAutoRickshaw()],
+    scooter: [createTwoWheeler('scooter', '#1FA35C'), createTwoWheeler('scooter', '#E9ECF0'),
+              createTwoWheeler('scooter', '#2F6FD0')],
+    moto: [createTwoWheeler('motorcycle', '#C62828'), createTwoWheeler('motorcycle', '#1C1E23')]
+  };
+
+  return {
+    Part: Part, material: material, models: models, rgb: rgb,
+    createHatchback: createHatchback, createSedan: createSedan, createSUV: createSUV,
+    createAutoRickshaw: createAutoRickshaw, createTwoWheeler: createTwoWheeler,
+    createStreetlamp: createStreetlamp, createTree: createTree, LAMP_HEAD: LAMP_HEAD
+  };
+};
+{% endraw %}
+</script>
