@@ -973,18 +973,29 @@ async function main() {
       labelsEl.appendChild(el);
       world.roadLabels.push({ el: el, site: site, pos: null });
     });
-    // Put each road name at the end of its road that is clearest of lanes and
-    // of the other road names.
+    // Put each road name at the end of its road that is clearest of lanes and of the
+    // other road names. "places" lists where it can go if something else is there on
+    // screen: along the same end, nearest first, then along the other end if that is
+    // just as clear. Anywhere else it would seem to name another road.
     world.roadLabels.forEach(function (label, index) {
-      let best = null, bestGap = -1;
-      [-0.8, 0.8].forEach(function (end) {
-        const pos = label.site.toWorld(ROAD_HALF_LEN * end, 2, ROAD_Z);
+      const at = function (x) { return label.site.toWorld(x, 2, ROAD_Z); };
+      const ends = [-0.8, 0.8].map(function (part) {
+        const x = ROAD_HALF_LEN * part, pos = at(x);
         let gap = Infinity;
         world.sites.forEach(function (s) { gap = Math.min(gap, pos.distanceTo(s.center)); });
         for (let i = 0; i < index; i++) gap = Math.min(gap, pos.distanceTo(world.roadLabels[i].pos) * 1.5);
-        if (gap > bestGap) { bestGap = gap; best = pos; }
+        return { x: x, gap: gap };
+      }).sort(function (a, b) { return b.gap - a.gap; });
+      label.pos = at(ends[0].x);
+      label.places = [];
+      ends.forEach(function (end) {
+        if (end.gap < ends[0].gap - 1) return;
+        const inward = -Math.sign(end.x);
+        for (let m = 0; m < 27; m += 0.8) {
+          label.places.push(at(end.x + inward * m));
+          if (m > 0 && m < 13) label.places.push(at(end.x - inward * m));
+        }
       });
-      label.pos = best;
     });
 
     // -- everything repeated is instanced: bays, the fleet, lamps, trees, light
@@ -1479,7 +1490,7 @@ async function main() {
   function mapEnd() {
     const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
     const dock = dockInner.parentNode.getBoundingClientRect(), beside = dock.left + dock.right > w * 1.2;
-    return { beside: beside, right: beside ? dock.left : w, bottom: beside ? h : Math.min(h, dock.top) };
+    return { beside: beside, right: beside ? dock.left : w, bottom: beside ? h : Math.min(h, dock.top), dock: dock };
   }
   // How much of the canvas the top bar and the dock leave free, and how far
   // the middle of that free band sits above the middle of the screen.
@@ -1874,12 +1885,14 @@ async function main() {
     s.el.style.transform = 'translate(' + s.x.toFixed(1) + 'px,' + s.y.toFixed(1) + 'px) translate(-50%,-100%)';
   }
   // The band of the screen that the top bar and the dock leave free.
-  const band = { top: 0, bottom: 0, version: -1, age: 0 };
+  const band = { top: 0, bottom: 0, dock: null, version: -1, age: 0 };
   function freeBand(h) {
     if (band.version === app.state.version && ++band.age < 20) return band;
     band.version = app.state.version; band.age = 0;
     band.top = topEl.offsetTop + topEl.offsetHeight + 6;
-    band.bottom = mapEnd().bottom - 6;
+    const end = mapEnd(), dock = end.dock;
+    band.bottom = end.bottom - 6;
+    band.dock = { x: (dock.left + dock.right) / 2, y: dock.bottom, half: (dock.right - dock.left) / 2, height: dock.bottom - dock.top };
     return band;
   }
   // Lane pills never sit on top of each other, under the top bar or behind
@@ -1931,6 +1944,36 @@ async function main() {
       row.pills.reverse().forEach(function (s) { s.x = Math.min(s.x, edge - s.half); edge = s.x - s.half; });
     });
   }
+  // Road names come last. Each takes the first of its places that the lane names, the
+  // dock and the other road names leave free, moving up or down by its own height at
+  // most. A name without such a place stays off the map.
+  function placeRoadNames(spots, w, h) {
+    const free = freeBand(h), taken = spots.concat(free.dock);
+    function settle(s) {
+      const road = s.y, heights = [road];
+      const beside = taken.filter(function (o) { return Math.abs(s.x - o.x) < s.half + o.half - 4; });
+      beside.forEach(function (o) { heights.push(o.y - o.height - 2, o.y + s.height + 2); });     // just above, just below
+      heights.sort(function (a, b) { return Math.abs(a - road) - Math.abs(b - road); });
+      const open = heights.find(function (y) {
+        return Math.abs(y - road) <= s.height && y - s.height > free.top && y < h - 6 && beside.every(function (o) {
+          return y < o.y - o.height - 1.5 || y > o.y + s.height + 1.5;
+        });
+      });
+      if (open === undefined) return false;
+      s.y = open;
+      return true;
+    }
+    world.roadLabels.forEach(function (r) {
+      const placed = r.places.some(function (pos) {
+        const s = spot(r.el, pos, w, h);
+        if (!s || !settle(s)) return false;
+        moveTo(s);
+        taken.push(s);
+        return true;
+      });
+      if (!placed) r.el.style.visibility = 'hidden';
+    });
+  }
   let labelsOff = null;
   function placeLabels() {
     const off = rig.level !== 1;
@@ -1948,10 +1991,7 @@ async function main() {
     });
     arrange(spots, h);
     spots.forEach(moveTo);
-    if (!narrow) world.roadLabels.forEach(function (r) {      // hidden on a phone: too crowded
-      const s = spot(r.el, r.pos, w, h);
-      if (s) moveTo(s);
-    });
+    if (!narrow && h > 480) placeRoadNames(spots, w, h);      // hidden on a phone: too crowded
     camera.position.add(rig.breath);            // render() updates the matrices again
   }
 

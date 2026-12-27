@@ -257,9 +257,14 @@ def test_driver_view_has_a_lite_list_mode(client):
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="runs the map's JavaScript in Node")
 
 
+def page_code(client, start, end):
+    """The driver page's own JavaScript from `start` up to `end`."""
+    return start + client.get("/").text.split(start, 1)[1].split(end, 1)[0]
+
+
 def run_map_code(client, start, end, check, *args):
     """Run `check` in Node, with the driver page's own code from `start` to `end` in place of PAGE_CODE."""
-    code = start + client.get("/").text.split(start, 1)[1].split(end, 1)[0]
+    code = page_code(client, start, end)
     run = subprocess.run(["node", "--input-type=module", "-e", check.replace("PAGE_CODE", code), *map(str, args)],
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
@@ -326,7 +331,7 @@ IDLE_SWAY = r"""
 const THREE = await import("data:text/javascript;base64," + (await import("node:fs")).readFileSync(process.argv[1], "base64"));
 const [W, H] = process.argv.slice(2).map(Number), { Vector3, MathUtils: { clamp } } = THREE;
 const camera = new THREE.PerspectiveCamera(45, W / H, 1, 2000), canvas = { clientWidth: W, clientHeight: H }, narrow = false;
-const topEl = { offsetTop: 20, offsetHeight: 56 }, mapEnd = () => ({ bottom: H - 70 });
+const topEl = { offsetTop: 20, offsetHeight: 56 }, dock = { left: 12, top: H - 70, right: W - 12, bottom: H - 8 }, mapEnd = () => ({ bottom: H - 70, dock });
 const app = { state: { version: 1 } };
 const rig = { level: 1, tr: null, breath: new Vector3() }, labelsEl = { classList: { toggle() {} } };
 const names = [[-60, -40, 150], [20, -50, 245], [50, -20, 270], [-20, 10, 265], [10, 60, 240]].map(([x, z, offsetWidth]) =>
@@ -362,6 +367,129 @@ console.log(jumps, astray);
 def test_lane_names_hold_still_while_nobody_touches_the_map(client, size):
     three = ROOT / "static/vendor/three/three.module.min.js"
     assert run_map_code(client, "  const proj = new THREE.Vector3();", "  const tipEl = ", IDLE_SWAY, three, *size.split("x")) == "0 0"
+
+
+# The sample city in a laptop window, seen by the page's own camera and the real three.js: the overview, a slow drag
+# in eight directions, and 300 views moved, turned and zoomed as with a mouse. Counts the road names that something
+# covers, that stand off their end of the road, that left their usual place although it was free, that hop while
+# nobody touches the map or jump during the slow drag, and tells how many of the five the overview shows. Two roads
+# have two equally clear ends, so that a rounding error decides which one the page prefers: both ways are tried.
+ROAD_NAMES = r"""
+const THREE = await import("data:text/javascript;base64," + (await import("node:fs")).readFileSync(process.argv[1], "base64"));
+const [W, H] = process.argv.slice(2).map(Number), BASE_FOV = 40, ROAD_HALF_LEN = 66, ROAD_Z = -9, narrow = false;
+const { Vector3, MathUtils: { clamp, degToRad: rad } } = THREE, canvas = { clientWidth: W, clientHeight: H };
+const camera = new THREE.PerspectiveCamera(BASE_FOV, W / H, 1, 2600), app = { state: { version: 1 } };
+const rig = { level: 1, tr: null, breath: new Vector3() }, labelsEl = { classList: { toggle() {} } };
+const bar = { left: 12, top: 38, right: W - 12, bottom: 100 }, topEl = { offsetTop: 38, offsetHeight: 62 };
+const dock = { left: W / 2 - 336, top: H - 181, right: W / 2 + 336, bottom: H - 12 };
+const dockInner = { offsetHeight: 167, parentNode: { getBoundingClientRect: () => dock } };
+// A name has no size while the page hides it, as it does with road names in a window of 480 pixels or less.
+const name = (width, height, least) => ({ style: { transform: "" }, get offsetWidth() { return canvas.clientHeight > least ? width : 0; },
+  get offsetHeight() { return canvas.clientHeight > least ? height : 0; } });
+const lanes = [161, 269, 257, 273, 240].map((width) => name(width, 32, 0)), world = {};
+const document = { getElementById: (id) => lanes[id.slice(4)] };
+// Each lane: where, which way, how long; then the width of its road's name and whether both ends of that road are clear.
+const city = [[-87.5, 73.8, 0, 39, 69, true], [49.6, 40, 270, 38.7, 129], [108.4, 1.9, 180, 34.9, 111], [68.9, -90.3, 14, 42.4, 109],
+  [20.9, -39.2, 98, 25.5, 87, true]];
+CAMERA_CODE
+PAGE_CODE
+function build(rounding) {
+  world.sites = city.map(([x, z, bearing, Lp], id) => {
+    const center = new Vector3(x, 0, z), n = new Vector3(Math.sin(rad(bearing)), 0, -Math.cos(rad(bearing))), u = new Vector3(n.z, 0, -n.x);
+    return { id, center, labelPos: center.clone().setY(5),
+      toWorld: (a, y, b) => center.clone().addScaledVector(u, a + rounding).addScaledVector(n, b - Lp / 2).setY(y) };
+  });
+  world.roadLabels = city.map(([, , , , width, both], id) => ({ el: name(width, 14, 480), site: world.sites[id], pos: null, both }));
+PLACES_CODE
+}
+const at = (point) => { const p = point.clone().project(camera); return [(p.x + 1) * W / 2, (1 - p.y) * H / 2, p.z]; };
+const box = (el, x, y) => ({ x, y, left: x - el.offsetWidth / 2, right: x + el.offsetWidth / 2, top: y - el.offsetHeight, bottom: y });
+const boxOf = (el) => box(el, ...el.style.transform.match(/[-.\d]+(?=px)/g).map(Number));
+const touch = (a, b, room = 0) => a.left < b.right + room && b.left < a.right + room && a.top < b.bottom + room && b.top < a.bottom + room;
+const onMap = (el) => el.style.visibility !== "hidden";
+function onItsEnd(r, b) {                                            // the outer 40 of the 66 metres
+  const usual = r.site.toWorld(52.8, 2, ROAD_Z).distanceTo(r.pos) < 1 ? 1 : -1;
+  return (r.both ? [-1, 1] : [usual]).some((end) => {
+    for (let x = 26; x <= 66; x += 0.4) {
+      const [px, py] = at(r.site.toWorld(end * x, 2, ROAD_Z));
+      if (Math.hypot(px - b.x, py - b.y) < 16) return true;
+    }
+  });
+}
+const count = { covered: 0, "off their road": 0, "away without need": 0, hopping: 0, jumps: 0, shown: 5 };
+function draw(position, target, frames = 1) {
+  camera.position.copy(position);
+  camera.lookAt(target);
+  camera.position.add(rig.breath);
+  camera.updateMatrixWorld();
+  for (let i = 0; i < frames; i++) placeLabels();
+}
+function check() {
+  const shown = world.roadLabels.filter((r) => onMap(r.el)), panels = [bar, dock, ...lanes.filter(onMap).map(boxOf)];
+  for (const r of world.roadLabels) {
+    const others = [...panels, ...shown.filter((o) => o !== r).map((o) => boxOf(o.el))], now = onMap(r.el) && boxOf(r.el);
+    const [x, y, depth] = at(r.pos), usual = box(r.el, x, y);
+    const free = depth < 1 && usual.left > 9 && usual.right < W - 9 && usual.top > 109 && usual.bottom < H - 9
+      && !others.some((o) => touch(usual, o, 9));
+    if (free && !(now && Math.hypot(now.x - x, now.y - y) < 1)) count["away without need"]++;
+    if (now && (now.bottom > H || others.some((o) => touch(now, o)))) count.covered++;
+    if (now && now.left > 9 && now.right < W - 9 && !onItsEnd(r, now)) count["off their road"]++;
+  }
+  return shown.length;
+}
+let seed = 7;
+const random = (from, to) => from + (to - from) * (seed = seed * 16807 % 2147483647) / 2147483647;
+for (const rounding of [-1e-9, 1e-9]) {
+  build(rounding);
+  const rest = overviewPose();
+  canvas.clientHeight = 450;                                         // the window starts out short, then grows
+  draw(rest.pos, rest.target, 25);
+  canvas.clientHeight = H;
+  draw(rest.pos, rest.target, 25);
+  count.shown = Math.min(count.shown, check());
+
+  const still = world.roadLabels.map((r) => r.el.style.transform);
+  for (let t = 0; t < 60; t += 0.5) {
+    rig.breath.set(Math.sin(t * 0.31) * 1.4, Math.sin(t * 0.23) * 0.9, Math.cos(t * 0.27) * 1.4);
+    draw(rest.pos, rest.target);                                     // the camera's idle sway
+    count.hopping += world.roadLabels.filter((r, i) => r.el.style.transform !== still[i]).length;
+  }
+  rig.breath.set(0, 0, 0);
+
+  for (let way = 0; way < 8; way++) {
+    let before = null;
+    for (let far = 0; far <= 40; far += 0.25) {
+      const move = new Vector3(Math.sin(way * Math.PI / 4), 0, Math.cos(way * Math.PI / 4)).multiplyScalar(far);
+      draw(rest.pos.clone().add(move), rest.target.clone().add(move));
+      const now = world.roadLabels.map((r) => onMap(r.el) && [boxOf(r.el).x - at(r.pos)[0], boxOf(r.el).y - at(r.pos)[1]]);
+      if (before) count.jumps += now.filter((o, i) => {
+        const step = o && before[i] ? Math.hypot(o[0] - before[i][0], o[1] - before[i][1]) : 0;
+        return step > 6 && step < 40;                                // further than that, it went to the other end
+      }).length;
+      before = now;
+    }
+  }
+
+  for (let view = 0; view < 300; view++) {
+    const target = rest.target.clone().add(new Vector3(random(-70, 70), 0, random(-70, 70)));
+    draw(new Vector3().setFromSphericalCoords(rest.dist * random(0.4, 1.45), random(0.3, 1.12), random(0, 6.28)).add(target), target);
+    check();
+  }
+}
+console.log(JSON.stringify(count));
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("size, shown", [("1366x650", 5), ("1280x585", 5), ("1280x551", 4), ("1366x768", 5), ("1024x600", 5), ("1920x945", 5)])
+def test_road_names_on_the_map_are_never_covered(client, size, shown):
+    check = ROAD_NAMES.replace("CAMERA_CODE", page_code(client, "  function halfFov() {", "  function overviewDistance()"))
+    check = check.replace("PLACES_CODE", page_code(client, "    world.roadLabels.forEach(function (label, index) {",
+                                                   "    // -- everything repeated"))
+    three = ROOT / "static/vendor/three/three.module.min.js"
+    count = json.loads(run_map_code(client, "  const proj = new THREE.Vector3();", "  const tipEl = ", check, three, *size.split("x")))
+    assert count.pop("jumps") < 5            # a name slides out of the way, but one that is met from the side has to hop
+    assert count == {"covered": 0, "off their road": 0, "away without need": 0, "hopping": 0, "shown": shown}
 
 
 def test_a_phone_held_sideways_keeps_room_for_the_map(client):
