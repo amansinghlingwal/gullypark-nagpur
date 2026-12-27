@@ -2494,6 +2494,57 @@ def test_behind_a_trusted_proxy_each_visitor_is_a_separate_address(monkeypatch, 
         assert client.get("/api/whoami", headers=bad).json()["address"] == "testclient"
 
 
+def test_a_new_ipv6_address_does_not_buy_more_pin_guesses(monkeypatch, anon):
+    # One line can own a whole /48 block and use a new address for every request.
+    monkeypatch.setattr(security, "CLIENT_IP_HEADER", "cf-connecting-ip")
+    tap = {"action": "car_entered"}
+    for n in range(security.AUTH_FAILURES[0]):
+        guess = {"CF-Connecting-IP": f"2001:db8:7:{n:x}::{n + 1:x}", KEY: "wrong-pin"}
+        assert anon.post("/api/lanes/1/adjust", json=tap, headers=guess).status_code == 401
+    # Locked out, and the right PIN waits too, exactly as for one IPv4 address.
+    right = {KEY: security.access_key("staff")}
+    same_line = {"CF-Connecting-IP": "2001:db8:7:ffff::9", **right}
+    locked = anon.post("/api/lanes/1/adjust", json=tap, headers=same_line)
+    assert locked.status_code == 429 and locked.json()["code"] == "key_locked"
+    assert untouched()
+    # Somebody on another line is not affected.
+    other_line = {"CF-Connecting-IP": "2001:db8:8::9", **right}
+    assert anon.post("/api/lanes/1/adjust", json=tap, headers=other_line).status_code == 200
+
+
+def test_a_new_ipv6_address_does_not_buy_more_bays_or_requests(limits_on, monkeypatch, anon):
+    monkeypatch.setattr(security, "CLIENT_IP_HEADER", "cf-connecting-ip")
+
+    def hold_from(address):
+        return anon.post("/api/lanes/3/hold", json={"vehicle_type": "bike"},
+                         headers={"CF-Connecting-IP": address})
+
+    for n in range(security.MAX_ACTIVE_HOLDS):
+        assert hold_from(f"2001:db8:0:2::{n + 1:x}").status_code == 201
+    blocked = hold_from("2001:db8:0:2::ffff")
+    assert blocked.status_code == 429 and blocked.json()["code"] == "too_many_holds"
+    # The next home or phone is on its own /64 network and can still park.
+    assert hold_from("2001:db8:0:3::1").status_code == 201
+
+    monkeypatch.setitem(security.RULES, "page", (2, 60))
+    assert [anon.get("/resident", headers={"CF-Connecting-IP": f"2001:db8:0:4::{n + 1:x}"})
+            .status_code for n in range(4)] == [200, 200, 429, 429]
+
+
+def test_an_ipv4_visitor_written_as_ipv6_is_the_same_visitor(monkeypatch, anon):
+    # A server that listens on IPv6 sees 203.0.113.7 as ::ffff:203.0.113.7.
+    monkeypatch.setattr(security, "CLIENT_IP_HEADER", "cf-connecting-ip")
+    for _ in range(security.AUTH_FAILURES[0]):
+        guess = {"CF-Connecting-IP": "::ffff:203.0.113.7", KEY: "wrong-pin"}
+        assert anon.post("/api/reset-demo", headers=guess).status_code == 401
+    right = {KEY: security.access_key("admin")}
+    same = {"CF-Connecting-IP": "203.0.113.7", **right}
+    locked = anon.post("/api/reset-demo", headers=same)
+    assert locked.status_code == 429 and locked.json()["code"] == "key_locked"
+    neighbour = {"CF-Connecting-IP": "::ffff:203.0.113.8", **right}
+    assert anon.post("/api/reset-demo", headers=neighbour).status_code == 200
+
+
 def test_whoami_is_for_the_nmc_admin_only(anon, staff):
     assert anon.get("/api/whoami").status_code == 401
     assert staff.get("/api/whoami").status_code == 403

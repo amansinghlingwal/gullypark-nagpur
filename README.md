@@ -55,7 +55,7 @@ in the server console at start-up. To see them again at any time:
 (macOS / Linux: `.venv/bin/python -m security`)
 
 A page asks for its PIN the first time you use a locked action. Five wrong PINs lock that address
-out for five minutes.
+out for five minutes. One IPv6 line has billions of addresses, so its whole network counts as one.
 
 To choose your own PINs instead, set these before starting the server (6 characters or more each,
 and different from each other). The server never prints PINs you set yourself:
@@ -136,7 +136,7 @@ docker run --rm -p 8000:8000 gullypark
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-230 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
+233 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
 rate limits, request-size cap, security headers, input checks).
 
 ## Settings

@@ -7,7 +7,7 @@ What this protects against
   need a PIN (attendant PIN or NMC admin PIN) sent in the ``X-GullyPark-Key``
   header. Drivers and residents still need no login at all.
 * PIN guessing: five wrong PINs from one address lock that address out for
-  five minutes.
+  five minutes. An IPv6 visitor counts as a whole network, not one address.
 * Flooding: per-address request limits, a cap on bays one address can hold at
   once, and a cap on request size.
 * Script injection and framing: a nonce-based Content-Security-Policy and the
@@ -119,8 +119,8 @@ def _same(given: str, expected: str) -> bool:
 
 def _authorise(request: Request, need_admin: bool) -> str:
     role = "admin" if need_admin else "staff"
-    address = client_address(request.scope)
-    wait = _auth_failures.wait(("auth", address), *AUTH_FAILURES)
+    guesser = ("auth", _counted_as(client_address(request.scope), IPV6_PIN_NETWORK))
+    wait = _auth_failures.wait(guesser, *AUTH_FAILURES)
     if wait:
         raise AccessDenied(429, "key_locked",
                            "Too many wrong PINs. Try again in a few minutes.",
@@ -137,7 +137,7 @@ def _authorise(request: Request, need_admin: bool) -> str:
     if is_staff:  # a real attendant PIN on an NMC-only action: not a guess
         raise AccessDenied(403, "admin_key_required",
                            "This action needs the NMC admin PIN.", role)
-    _auth_failures.add(("auth", address))
+    _auth_failures.add(guesser)
     raise AccessDenied(401, "bad_key", "Wrong PIN.", role)
 
 
@@ -275,13 +275,34 @@ def client_address(scope) -> str:
     return peer
 
 
+# One IPv6 line has billions of addresses and can use a new one for every
+# request, so a limit on single IPv6 addresses stops nobody. Requests and holds
+# are counted per /64 network (one home or one phone). Wrong PINs are counted
+# per /48, the largest block one line normally gets.
+IPV6_NETWORK, IPV6_PIN_NETWORK = 64, 48
+
+
+def _counted_as(address: str, ipv6_bits: int = IPV6_NETWORK) -> str:
+    """What the limits count ``address`` as: itself, or its IPv6 network."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:          # not an address, e.g. "unknown"
+        return address
+    if ip.version == 4:
+        return str(ip)
+    if ip.ipv4_mapped:          # an IPv4 visitor to a server listening on IPv6
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(ip), ipv6_bits), strict=False))
+
+
 def source_tag(request: Request) -> Optional[str]:
     """A salted hash of the caller's address, stored on a hold so the cap on
     simultaneous holds works without keeping raw IP addresses."""
     if not RATE_LIMITS_ON:
         return None
     salt = db.secret("address_salt", lambda: secrets.token_hex(16))
-    digest = hashlib.sha256(f"{salt}|{client_address(request.scope)}".encode())
+    visitor = _counted_as(client_address(request.scope))
+    digest = hashlib.sha256(f"{salt}|{visitor}".encode())
     return digest.hexdigest()[:24]
 
 
@@ -389,7 +410,8 @@ class SecurityMiddleware:
         if RATE_LIMITS_ON:
             rule = _rule_for(method, path)
             if rule:
-                wait = _requests.hit((rule, client_address(scope)), *RULES[rule])
+                visitor = _counted_as(client_address(scope))
+                wait = _requests.hit((rule, visitor), *RULES[rule])
                 if wait:
                     await reject(429, "rate_limited",
                                  "Too many requests. Please wait a moment.",
