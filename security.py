@@ -81,6 +81,15 @@ def key_source(role: str) -> str:
     return "environment" if os.environ.get(_KEY_SPEC[role][0], "").strip() else "database"
 
 
+def _printable(role: str) -> str:
+    """A PIN made here is printed: there is no other way to learn it. One from
+    the environment is not: whoever set it knows it, and a hosting service
+    keeps this output in its log."""
+    if key_source(role) == "environment":
+        return f"not shown, set in {_KEY_SPEC[role][0]}"
+    return f"{access_key(role)}   (database)"
+
+
 def print_keys() -> None:
     """Show the PINs to whoever started the server (and to nobody else)."""
     staff, admin = access_key("staff"), access_key("admin")
@@ -89,8 +98,8 @@ def print_keys() -> None:
             f"{STAFF_ENV} and {ADMIN_ENV} must be different PINs.")
     print(
         "\n  GullyPark access PINs - keep these private\n"
-        f"    Attendant PIN : {staff}   ({key_source('staff')})\n"
-        f"    NMC admin PIN : {admin}   ({key_source('admin')})\n"
+        f"    Attendant PIN : {_printable('staff')}\n"
+        f"    NMC admin PIN : {_printable('admin')}\n"
         f"    Choose your own with {STAFF_ENV} / {ADMIN_ENV}.\n",
         flush=True,
     )

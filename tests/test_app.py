@@ -2185,6 +2185,24 @@ def test_pins_from_the_environment_are_used_and_never_shown(monkeypatch, anon, c
     assert "nmc-office-pin-2026" not in capsys.readouterr().out
 
 
+def test_only_the_pins_made_here_are_printed(monkeypatch, capsys):
+    # A hosting service keeps this output in its log, where a chosen PIN has no
+    # business. A random PIN must be printed: there is no other way to learn it.
+    def printed():
+        security.print_keys()
+        return capsys.readouterr().out
+
+    staff_pin, admin_pin = security.access_key("staff"), security.access_key("admin")
+    out = printed()
+    assert staff_pin in out and admin_pin in out
+    monkeypatch.setenv(security.STAFF_ENV, "lane-keeper-pin-42")
+    out = printed()
+    assert "lane-keeper-pin-42" not in out and admin_pin in out
+    monkeypatch.setenv(security.ADMIN_ENV, "nmc-office-pin-2026")
+    out = printed()
+    assert "lane-keeper-pin-42" not in out and "nmc-office-pin-2026" not in out
+
+
 @pytest.fixture
 def limits_on(monkeypatch):
     monkeypatch.setattr(security, "RATE_LIMITS_ON", True)

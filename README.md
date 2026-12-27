@@ -58,7 +58,7 @@ A page asks for its PIN the first time you use a locked action. Five wrong PINs 
 out for five minutes.
 
 To choose your own PINs instead, set these before starting the server (6 characters or more each,
-and different from each other):
+and different from each other). The server never prints PINs you set yourself:
 
 ```powershell
 $env:GULLYPARK_STAFF_PIN = "your-attendant-pin"
@@ -136,7 +136,7 @@ docker run --rm -p 8000:8000 gullypark
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-229 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
+230 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
 rate limits, request-size cap, security headers, input checks).
 
 ## Settings
