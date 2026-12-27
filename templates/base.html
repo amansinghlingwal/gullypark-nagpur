@@ -45,6 +45,7 @@
 
     /* Header bar */
     .gp-top { background: rgba(12, 15, 22, 0.86); border-bottom: 1px solid var(--line); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+    .gp-sample { padding: 0.3rem 0.75rem; text-align: center; font-size: 0.75rem; font-weight: 700; color: #FCD34D; background: #1F1A08; }
     .gp-mark { background: var(--emerald); color: #04120c; box-shadow: 0 0 18px rgba(16, 185, 129, 0.45); }
     .gp-nav a { color: var(--muted); border-radius: 0.5rem; transition: background 0.15s, color 0.15s; }
     .gp-nav a:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
@@ -134,6 +135,7 @@
 <body class="min-h-screen antialiased {% block body_class %}{% endblock %}">
 
   <header class="gp-top no-print">
+    <p class="gp-sample" data-i18n="sample_note">Demo with sample data. Not real parking.</p>
     <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
       <a href="/" class="flex items-center gap-2">
         <span class="gp-mark grid h-9 w-9 place-items-center rounded-lg text-lg font-black">P</span>

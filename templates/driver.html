@@ -306,6 +306,22 @@
     }
     #veil.gone { opacity: 0; }
     body.no3d #scene, body.no3d #labels { display: none; }     /* no WebGL: the Lite List takes over */
+    /* ---- sample-data label ------------------------------------------------------
+       One line along the top edge, in both views. Whatever hangs from the top of
+       the screen moves down by its height. */
+    #sample {
+      position: fixed; z-index: 21; inset: 0 0 auto; margin: 0; padding: env(safe-area-inset-top) 0.75rem 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center;
+      font-size: 0.75rem; font-weight: 700; line-height: 1.6rem; color: #FCD34D; background: #1F1A08;
+    }
+    #top, #slow, #toast, #lite-inner { margin-top: 1.6rem; }
+    /* A phone held sideways has no height to spare: the strip is thinner there,
+       and the dock's padding gives back what it takes from the map. */
+    @media (max-height: 480px) {
+      #sample { line-height: 1.15rem; }
+      #top, #slow, #toast, #lite-inner { margin-top: 0.55rem; }
+      #dock-inner { padding-block: 0.5rem; }
+    }
     @media (prefers-reduced-motion: reduce) {
       #dock, #dock.morph #dock-inner, #toast, #veil { transition: none; animation: none; }
     }
@@ -316,6 +332,8 @@
   <canvas id="scene" tabindex="-1" aria-label="3D map of Nagpur side lanes with live parking bays"></canvas>
   <div id="veil" data-i18n="loading">Building the city...</div>
   <div id="labels" aria-label="Side lanes with parking"></div>
+
+  <p id="sample" data-i18n="sample_note">Demo with sample data. Not real parking.</p>
 
   <header id="top" class="glass">
     <a class="wordmark" href="/">GULLYPARK <span>NAGPUR</span></a>
@@ -1000,7 +1018,7 @@
   // legal status and the Google Maps link, as a pre-filled WhatsApp message.
   function shareText(hold) {
     const lane = laneById(hold.lane_id);
-    const lines = [t('wa_intro'), t('wa_lane', { name: hold.lane_name })];
+    const lines = [t('sample_note'), t('wa_intro'), t('wa_lane', { name: hold.lane_name })];
     if (hold.bay) lines.push(t('wa_bay', { id: hold.bay }));
     if (lane) lines.push(t('wa_legal', { s: GP.tv(lane.legal_status) }));
     if (hold.status === 'active') {

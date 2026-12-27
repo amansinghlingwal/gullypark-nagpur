@@ -92,7 +92,7 @@ A timed two-minute walkthrough is in [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
 
 ## Honest notes
 
-- **The lanes and numbers are sample data.** No real lane has been surveyed yet. The "minutes saved" figure uses an assumed baseline until real parks are timed, and the dashboard labels it "assumed". A quick tap on Confirm Parked during a demo is never counted as a measurement.
+- **The lanes and numbers are sample data.** Every page says so at the top. No real lane has been surveyed yet. The "minutes saved" figure uses an assumed baseline until real parks are timed, and the dashboard labels it "assumed". A quick tap on Confirm Parked during a demo is never counted as a measurement.
 - **The rollout to other districts is a plan,** not a result.
 - **The app itself speaks plain HTTP.** That is fine on one laptop. Online it must sit behind HTTPS (the hosting steps below do that) so PINs and bay holds cannot be read on shared Wi-Fi.
 - **A driver's "parked" tap and a warden's "+1" for the same car count it twice.** The next recount corrects it.
@@ -141,7 +141,7 @@ docker run --rm -p 8000:8000 gullypark
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-233 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
+240 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
 rate limits, request-size cap, security headers, input checks).
 
 ## Settings

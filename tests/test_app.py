@@ -1498,6 +1498,22 @@ def test_errors_carry_machine_readable_codes(client):
     assert code(hold(client, 2, "bike")) == "lane_blocked"
 
 
+@pytest.mark.parametrize("path", ["/", "/lane/1", "/attendant", "/resident", "/admin", "/signboard"])
+def test_every_page_says_its_data_is_a_sample(client, path):
+    html = client.get(path).text
+    label = "Demo with sample data. Not real parking."
+    # In the page itself, so it is there before any script runs.
+    assert html.count(f'data-i18n="sample_note">{label}</p>') == 1
+    # And in the shared strings, so changing the language translates it.
+    for text in (label, "यह डेमो है। जगहें और गिनती असली नहीं हैं।", "हा डेमो आहे. जागा आणि आकडे खरे नाहीत."):
+        assert f"sample_note: '{text}'" in html, text
+
+
+def test_a_shared_spot_says_it_is_a_sample(client):
+    # The WhatsApp message leaves the app, so the label has to go with it.
+    assert "const lines = [t('sample_note'), t('wa_intro')," in client.get("/").text
+
+
 def test_language_switch_is_on_public_pages_only(client):
     for path in ("/", "/lane/1", "/attendant", "/resident"):
         html = client.get(path).text
