@@ -1,5 +1,10 @@
 # GullyPark Nagpur
 
+**Try it here: [gullypark-nagpur.onrender.com](https://gullypark-nagpur.onrender.com)**
+
+It runs on a free server that sleeps when nobody visits, so the first load can take a minute. The
+attendant and NMC pages ask for a PIN. To try those, run the app yourself.
+
 **Problem 1: Hidden Parking in Nagpur's Side Lanes.**
 
 Main streets around Sitabuldi, Dharampeth and Sadar choke with kerb parking while legal side lanes
@@ -11,7 +16,7 @@ with a QR code at the lane mouth, and one warden with a phone who recounts each 
 |---|---|
 | <img src="docs/app-desktop.png" width="560" alt="3D night map of Nagpur's side lanes with the number of free bays in each"> | <img src="docs/app-phone.png" width="180" alt="Phone list: WHC Road Lane 3 has 9 of 12 car bays free, with a button to hold a spot for 10 minutes"> |
 
-The lanes and counts in these screenshots are sample data.
+The lanes and counts in these screenshots and on the live site are sample data.
 
 ## Run it (about two minutes)
 
