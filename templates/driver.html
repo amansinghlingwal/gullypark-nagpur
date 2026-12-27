@@ -1226,7 +1226,7 @@
       renderLite();
       if (dockHtml !== '') { $('dock-inner').innerHTML = ''; dockHtml = ''; dockKey = null; }   // one hold timer on the page
     } else {
-      if (liteHtml !== null) { $('lite-inner').innerHTML = ''; liteHtml = null; }             // same rule the other way round
+      if (liteHtml !== '') { $('lite-inner').innerHTML = ''; liteHtml = ''; }                 // same rule the other way round
       renderLabels();
       renderDock();
     }

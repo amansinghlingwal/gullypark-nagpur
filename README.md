@@ -141,7 +141,7 @@ docker run --rm -p 8000:8000 gullypark
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-240 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
+241 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
 rate limits, request-size cap, security headers, input checks).
 
 ## Settings

@@ -252,6 +252,14 @@ def test_driver_view_has_a_lite_list_mode(client):
     assert client.post(f"/api/lanes/{lane['id']}/report", json={"reason": "full"}).status_code == 200
 
 
+def test_only_the_view_on_screen_has_a_hold_timer(client):
+    # The list and the map both call their countdown "hold-timer". The hidden view
+    # must be emptied, or it gets the time and the one on screen stays blank.
+    html = client.get("/").text
+    assert "if (dockHtml !== '') { $('dock-inner').innerHTML = ''; dockHtml = ''; dockKey = null; }" in html
+    assert "if (liteHtml !== '') { $('lite-inner').innerHTML = ''; liteHtml = ''; }" in html
+
+
 @pytest.mark.parametrize("path", ["/attendant", "/resident", "/admin", "/signboard"])
 def test_other_pages_give_phones_48px_touch_targets(client, path):
     html = client.get(path).text
