@@ -328,6 +328,42 @@
       .pills { min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
       .ov ~ .hint, .ov ~ .legend, .road-label { display: none; }
     }
+    /* Under such a map there is room for one row, no more. An open lane, a held bay
+       and a parked car stand beside it: what a driver needs first is at the top of
+       the panel, the rest scrolls. */
+    @media (max-height: 480px) and (min-width: 561px) {
+      :root { --beside: 19rem; }
+      /* Wider where the lane leaves room: its picture is 1.3 times as wide as the map is high. */
+      @supports (height: 1dvh) { :root { --beside: clamp(19rem, 100vw - 1.3 * (100dvh - 5.2rem) - 2.5rem, 24rem); } }
+      #dock.side {
+        left: auto; right: max(0.75rem, env(safe-area-inset-right)); bottom: max(0.5rem, env(safe-area-inset-bottom));
+        transform: none; width: var(--beside);
+        max-height: calc(100vh - 5.5rem - env(safe-area-inset-top) - max(0.5rem, env(safe-area-inset-bottom)));
+        max-height: calc(100dvh - 5.5rem - env(safe-area-inset-top) - max(0.5rem, env(safe-area-inset-bottom)));
+      }
+      #dock.side #dock-inner {
+        display: flex; flex-direction: column; max-height: inherit; overflow-y: auto; overscroll-behavior: contain;
+        padding: 0.4rem 0.7rem;
+      }
+      #dock.side #dock-inner > * { flex: none; }
+      #dock.side h2 { margin-top: 0.3rem; font-size: 0.88rem; }
+      #dock.side .meta { font-size: 0.76rem; }
+      #dock.side .cta { min-height: 48px; margin-top: 0.4rem; padding: 0.3rem 0.4rem; font-size: 0.88rem; }
+      #dock.side .badges ~ .row { order: 1; }
+      #dock.side .badges, #dock.side .trust, #dock.side .why, #dock.side .help, #dock.side .survey { order: 2; }
+      #dock.side .row { gap: 0.4rem; margin-top: 0.4rem; }
+      #dock.side .row .btn { padding-inline: 0.35rem; font-size: 0.75rem; }
+      #dock.side .held-lane ~ .row.c3 { grid-template-columns: 1.3fr 1fr 1fr; }
+      #dock.side .lockbar { gap: 0.35rem; font-size: 0.74rem; line-height: 1.2; white-space: nowrap; }
+      #dock.side .lockbar b { font-size: 1.35rem; }
+      #dock.side .progress { margin-top: 0.25rem; }
+      #dock.side .held-lane { margin-top: 0.3rem !important; font-size: 0.78rem; line-height: 1.3; }
+      /* Messages stay over the map, clear of the countdown. */
+      body:not(.lite) #dock.side ~ #toast, #dock.side ~ #slow {
+        left: calc(50% - var(--beside) / 2 - 0.4rem); right: auto; max-width: calc(100% - var(--beside) - 2.5rem);
+      }
+      #dock.side ~ #slow { transform: translateX(-50%); flex-wrap: wrap; justify-content: center; width: max-content; }
+    }
     @media (prefers-reduced-motion: reduce) {
       #dock, #dock.morph #dock-inner, #toast, #veil { transition: none; animation: none; }
     }
@@ -366,6 +402,10 @@
 
   <main id="lite" aria-label="Quick-park list of lanes"><div id="lite-inner"></div></main>
 
+  <section id="dock" class="glass max-w-2xl rounded-2xl" aria-label="Parking controls">
+    <div id="dock-inner"></div>
+  </section>
+
   <div id="slow" class="glass" role="status" hidden>
     <span data-i18n="slow_msg">3D is running slowly on this phone.</span>
     <button type="button" class="btn sm gold" data-action="view" data-view="lite" data-i18n="slow_btn">Switch to Lite List</button>
@@ -374,10 +414,6 @@
 
   <div id="tooltip" class="glass" role="tooltip"></div>
   <div id="toast" role="status" aria-live="polite"></div>
-
-  <section id="dock" class="glass max-w-2xl rounded-2xl" aria-label="Parking controls">
-    <div id="dock-inner"></div>
-  </section>
 
   {% include "_gp.html" %}
 <script nonce="{{ csp_nonce }}">
@@ -1165,17 +1201,21 @@
     const inner = $('dock-inner');
     if (html === dockHtml) return;
     dockHtml = html;
-    if (key === dockKey || dockKey === null) {
+    const fill = function () {
       dock.classList.toggle('compact', key === 'street');
+      dock.classList.toggle('side', key !== 'street' && key !== 'overview');   // beside the map if the screen is short
       inner.innerHTML = html;
+    };
+    if (key === dockKey || dockKey === null) {
+      fill();
       dockKey = key;
       return;
     }
     dockKey = key;
     const before = dock.offsetHeight;
     dock.style.height = 'auto';
-    dock.classList.toggle('compact', key === 'street');
-    inner.innerHTML = html;
+    fill();
+    inner.scrollTop = 0;
     const after = dock.offsetHeight;
     dock.style.height = before + 'px';
     dock.classList.remove('morph');

@@ -326,7 +326,7 @@ IDLE_SWAY = r"""
 const THREE = await import("data:text/javascript;base64," + (await import("node:fs")).readFileSync(process.argv[1], "base64"));
 const [W, H] = process.argv.slice(2).map(Number), { Vector3, MathUtils: { clamp } } = THREE;
 const camera = new THREE.PerspectiveCamera(45, W / H, 1, 2000), canvas = { clientWidth: W, clientHeight: H }, narrow = false;
-const topEl = { offsetTop: 20, offsetHeight: 56 }, dockInner = { parentNode: { getBoundingClientRect: () => ({ top: H - 70 }) } };
+const topEl = { offsetTop: 20, offsetHeight: 56 }, mapEnd = () => ({ bottom: H - 70 });
 const app = { state: { version: 1 } };
 const rig = { level: 1, tr: null, breath: new Vector3() }, labelsEl = { classList: { toggle() {} } };
 const names = [[-60, -40, 150], [20, -50, 245], [50, -20, 270], [-20, 10, 265], [10, 60, 240]].map(([x, z, offsetWidth]) =>
@@ -370,6 +370,161 @@ def test_a_phone_held_sideways_keeps_room_for_the_map(client):
     for rule in (".ov, .pills { flex-wrap: nowrap; }", "overflow-x: auto;",
                  ".ov ~ .hint, .ov ~ .legend, .road-label { display: none; }"):
         assert rule in short, rule
+
+
+# Opens the five sample lanes with the page's own camera code and the real three.js, with the dock at the given
+# place. Counts the lanes with all four corners in the free part of the screen, when opened from the overview and
+# when coming back from the street preview (also one opened in a hurry), those that stay in the middle of that part
+# while fingers turn and zoom them, and the street previews and overviews that look straight ahead.
+OPEN_LANE = r"""
+const THREE = await import("data:text/javascript;base64," + (await import("node:fs")).readFileSync(process.argv[1], "base64"));
+const [W, H, TOP, left, top, right, bottom] = process.argv.slice(2).map(Number), beside = left + right > 1.2 * W, BASE_FOV = 40, STREET_FOV = 62;
+const { Vector3, MathUtils: { clamp, lerp, degToRad: rad } } = THREE, UP = new Vector3(0, 1, 0), ROAD_Z = -6, LANE_OUT = 2;
+const smooth = () => 1, EASE = (k) => k, reduced = false, hover = {}, controls = { target: new Vector3(), update() {} };
+const canvas = { clientWidth: W, clientHeight: H }, camera = new THREE.PerspectiveCamera(BASE_FOV, W / H, 1, 2600);
+const topEl = { offsetTop: TOP - 62, offsetHeight: 62 }, dockInner = { parentNode: { getBoundingClientRect: () => dock } };
+const panel = { left, top, right, bottom, height: bottom - top }, row = { left: 12, top: H - 70, right: W - 12, bottom: H - 8, height: 62 };
+let dock;
+const place = (rect) => { dock = rect; dockInner.offsetHeight = rect.height - 2; };
+const sites = [[0, -1, 39, 8.7], [-1, 0, 38.7, 7.9], [0, 1, 34.9, 4.3], [0.24, -0.97, 42.4, 8.9], [0.99, 0.14, 25.4, 8.3]].map(([x, z, Lp, W], id) => {
+  const n = new Vector3(x, 0, z).normalize(), u = new Vector3(n.z, 0, -n.x), center = new Vector3(60 * id - 120, 0, 40 * (id % 2));
+  return { id, n, u, Lp, W, center, lane: {}, toWorld: (a, y, b) => center.clone().addScaledVector(u, a).addScaledVector(n, b - Lp / 2).setY(y) };
+});
+const world = { sites, byId: sites };
+PAGE_CODE
+const land = () => { stepTransition(Infinity); camera.updateMatrixWorld(); };
+const at = (point) => { const p = point.clone().project(camera); return [(p.x + 1) * W / 2, (1 - p.y) * H / 2]; };
+const free = { right: beside ? left : W, bottom: beside ? H : top };
+const fits = (site) => [-1, 1].every((side) => [0, site.Lp].every((z) => {
+  const [x, y] = at(site.toWorld(side * site.W, 0, z));
+  return x > 0 && x < free.right && y > TOP && y < free.bottom;
+}));
+const near = (point, x, y) => Math.hypot(at(point)[0] - x, at(point)[1] - y) < 1;
+const count = { fits: 0, "fits after street": 0, steady: 0, straight: 0 };
+const street = (site) => {                               // to the street preview and back
+  place(row);
+  go(3, site.id);
+  land();
+  const ahead = near(streetPose(site).target, W / 2, H / 2);
+  place(panel);
+  go(2, site.id);
+  land();
+  return { ahead, back: fits(site) };
+};
+place(row);
+go(1);
+land();
+for (const site of sites) {
+  place(panel);
+  go(2, site.id);
+  const hurried = street(site);                          // the camera was still on its way to the lane
+  place(row);
+  go(1);
+  land();
+  const overview = near(rig.look, W / 2, H / 2);
+  place(panel);
+  go(2, site.id);
+  land();
+  count.fits += fits(site);
+  const calm = street(site);
+  count["fits after street"] += hurried.back && calm.back;
+  count.straight += hurried.ahead && calm.ahead && overview;
+  const arm = camera.position.clone().sub(controls.target);
+  count.steady += [[0.5, 1], [1.6, 0.6], [3.1, 1.3]].every(([turn, zoom]) => {
+    camera.position.copy(arm).applyAxisAngle(UP, turn).multiplyScalar(zoom).add(controls.target);
+    camera.lookAt(controls.target);
+    camera.updateMatrixWorld();
+    return near(site.center, free.right / 2, (TOP + free.bottom) / 2);
+  });
+  place(row);
+  go(1);
+  land();
+}
+console.log(JSON.stringify(count));
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("size, dock", [
+    pytest.param((844, 340, 83), (448, 88, 832, 319), id="iphone-sideways"),
+    pytest.param((800, 280, 83), (404, 88, 788, 272), id="android-sideways"),
+    pytest.param((640, 280, 83), (284, 88, 628, 272), id="small-phone-sideways"),
+    pytest.param((568, 320, 83), (252, 88, 556, 312), id="smallest-phone-sideways"),
+    pytest.param((390, 844, 102), (8, 527, 382, 836), id="phone-upright"),
+    pytest.param((1366, 768, 100), (347, 445, 1019, 756), id="laptop"),
+])
+def test_an_open_lane_stands_clear_of_the_dock(client, size, dock):
+    three = ROOT / "static/vendor/three/three.module.min.js"
+    count = json.loads(run_map_code(client, "  const rig = {", "  function updateCamera(", OPEN_LANE, three, *size, *dock))
+    if size[1] > 480:                       # the dock is under the map: turning a lane moves it a little, as it always did
+        count["steady"] = 5
+    assert count == {"fits": 5, "fits after street": 5, "steady": 5, "straight": 5}
+
+
+# A phone with a lane open is turned while the list covers the map. Prints what the lane was framed for.
+TURNED_BEHIND_THE_LIST = """
+const window = {}, canvas = {}, renderer = { setSize() {} }, camera = { updateProjectionMatrix() {} }, frames = [];
+const world = { bounds: {}, byId: { 1: {} } }, rig = { level: 2, laneId: 1 }, overviewPose = () => "the overview";
+const lanePose = () => (canvas.clientWidth ? "the dock on screen" : "a hidden dock"), transition = (pose) => frames.push(pose);
+let narrow, fittedAspect = 0;
+PAGE_CODE
+const show = (width, height, map) => {
+  [window.innerWidth, window.innerHeight, canvas.clientWidth, canvas.clientHeight] = [width, height, map && width, map && height];
+  resize();
+};
+show(390, 844, 1);
+show(390, 844, 0);
+show(844, 390, 0);
+show(844, 390, 1);
+console.log(frames.join(", then "));
+"""
+
+
+@needs_node
+def test_a_lane_is_framed_for_the_dock_when_the_map_is_back(client):
+    assert run_map_code(client, "  function resize() {", "  let fittedAspect", TURNED_BEHIND_THE_LIST) == "the dock on screen"
+
+
+# The dock in each of its states: its classes, and where a panel scrolled down by 90 pixels ends up.
+DOCK_STATES = """
+const element = () => {
+  const names = new Set();
+  return { style: {}, offsetHeight: 60, scrollTop: 0, names,
+    classList: { add: (n) => names.add(n), remove: (n) => names.delete(n), toggle: (n, on) => (on ? names.add(n) : names.delete(n)) } };
+};
+const parts = { dock: element(), "dock-inner": element() }, $ = (id) => parts[id], setTimeout = () => 0, clearTimeout = () => {};
+let dockKey = null, dockHtml = null;
+PAGE_CODE
+const seen = {};
+for (const key of ["overview", "lane", "lane", "held", "parked", "street", "overview"]) {
+  parts["dock-inner"].scrollTop = 90;
+  const again = key === dockKey;
+  setDock(key, key + Math.random());
+  seen[key + (again ? " again" : "")] = [...parts.dock.names].filter((n) => n !== "morph").join() + " " + parts["dock-inner"].scrollTop;
+}
+console.log(JSON.stringify(seen));
+"""
+
+
+@needs_node
+def test_the_dock_knows_when_to_stand_beside_the_map(client):
+    seen = json.loads(run_map_code(client, "  function setDock(key, html) {", "  function renderDock()", DOCK_STATES))
+    # Fresh data leaves the panel where the driver scrolled it, another state starts at its top.
+    assert seen == {"overview": " 0", "lane": "side 0", "lane again": "side 90", "held": "side 0", "parked": "side 0", "street": "compact 0"}
+
+
+def test_a_phone_held_sideways_has_the_lane_panel_beside_the_map(client):
+    html = client.get("/").text
+    beside = html.split("@media (max-height: 480px) and (min-width: 561px) {", 1)[1].split("\n    }\n", 1)[0]
+    for rule in ("left: auto; right: max(0.75rem, env(safe-area-inset-right));", "width: var(--beside);",
+                 "max-height: calc(100dvh - 5.5rem - env(safe-area-inset-top) - max(0.5rem, env(safe-area-inset-bottom)));",
+                 "max-height: inherit; overflow-y: auto; overscroll-behavior: contain;",
+                 "#dock.side .badges ~ .row { order: 1; }"):                  # the Hold button comes first
+        assert rule in beside, rule
+    # Messages stay over the map: on the panel they would hide the countdown. For that the dock comes first in the page.
+    assert "body:not(.lite) #dock.side ~ #toast, #dock.side ~ #slow {" in beside
+    assert "max-width: calc(100% - var(--beside) - 2.5rem);" in beside
+    assert html.index('<section id="dock"') < html.index('<div id="slow"') < html.index('<div id="toast"')
 
 
 def test_only_the_view_on_screen_has_a_hold_timer(client):
@@ -2081,12 +2236,11 @@ def test_street_level_preview_uses_a_one_row_dock(client):
         assert absent not in bar, absent
 
 
-def test_hover_tooltip_is_clamped_above_the_bottom_dock(client):
+def test_hover_tooltip_is_clamped_to_the_map(client):
     html = client.get("/").text
     for piece in (
-        "const bottomDock = document.getElementById('dock');",
-        "bottomDock.getBoundingClientRect()",
-        "const floor = Math.min(window.innerHeight, dockTop) - 8;",
+        "const end = mapEnd(), floor = end.bottom - 8;",
+        "if (tx + tw > end.right - 8) tx = Math.max(8, pointer.x - tw - 14);",
         "ty = Math.max(8, Math.min(ty, floor - th));",
         "tip.y = Math.max(8, Math.min(tip.y, floor - th));",
     ):

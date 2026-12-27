@@ -1458,6 +1458,7 @@ async function main() {
     level: 1, laneId: null, tr: null, ready: false,
     saved1: null, saved2: null,           // where the camera was before diving deeper
     look: new THREE.Vector3(),             // what the camera is looking at right now
+    aside: new THREE.Vector2(),            // how far the picture is slid over, see besidePose()
     breath: new THREE.Vector3(),
     eye: new THREE.Vector3(), yaw: 0, yawTo: 0, pitch: 0, pitchTo: 0, walk: 0, walkTo: 0
   };
@@ -1472,6 +1473,13 @@ async function main() {
       dist * Math.sin(elevation),
       target.z + dist * Math.cos(elevation) * Math.cos(azimuth));
     return { pos: pos, target: target.clone(), fov: BASE_FOV };
+  }
+  // Where the map ends. The dock is under it, except on a phone held sideways:
+  // there an open lane has the dock on its right.
+  function mapEnd() {
+    const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
+    const dock = dockInner.parentNode.getBoundingClientRect(), beside = dock.left + dock.right > w * 1.2;
+    return { beside: beside, right: beside ? dock.left : w, bottom: beside ? h : Math.min(h, dock.top) };
   }
   // How much of the canvas the top bar and the dock leave free, and how far
   // the middle of that free band sits above the middle of the screen.
@@ -1518,10 +1526,32 @@ async function main() {
     return best;
   }
   function overviewDistance() { return overviewDist; }
+  // With the dock beside the map, slide the picture over until its middle is the
+  // middle of the free part. The lane stands there, so fingers turn and zoom it on
+  // the spot, and the camera is just far enough away to show all four corners.
+  function besidePose(site, h, elevation, right) {
+    const w = canvas.clientWidth || window.innerWidth, tall = canvas.clientHeight || window.innerHeight;
+    const f = halfFov(), top = topEl.offsetTop + topEl.offsetHeight, pad = 10;
+    const tanX = Math.tan(f.h) * (right - 2 * pad) / w, tanY = Math.tan(f.v) * (tall - top - 2 * pad) / tall;
+    const back = h.clone().multiplyScalar(Math.cos(elevation)).setY(Math.sin(elevation));
+    const x = UP.clone().cross(h), y = back.clone().cross(x);
+    let dist = 30;
+    [-1, 1].forEach(function (side) {
+      [0, site.Lp].forEach(function (z) {
+        const p = site.toWorld(side * site.W, 0, z).sub(site.center);
+        dist = Math.max(dist, p.dot(back) + Math.max(Math.abs(p.dot(x)) / tanX, Math.abs(p.dot(y)) / tanY));
+      });
+    });
+    return {
+      pos: site.center.clone().addScaledVector(back, Math.min(dist, 140)), target: site.center.clone(), fov: BASE_FOV,
+      aside: new THREE.Vector2((w - right) / 2 / w, -top / 2 / tall)
+    };
+  }
   function lanePose(site) {
-    const f = halfFov(), wide = camera.aspect >= 1;
+    const f = halfFov(), wide = camera.aspect >= 1, end = mapEnd();
     const elevation = rad(wide ? 38 : 50);
     const h = site.n.clone().multiplyScalar(wide ? -0.58 : -0.95).addScaledVector(site.u, wide ? 0.81 : 0.31).normalize();
+    if (end.beside) return besidePose(site, h, elevation, end.right);
     // Size of the pocket as the camera sees it: across the screen and into it.
     const across = Math.abs(site.n.x * h.z - site.n.z * h.x) * site.Lp + Math.abs(site.u.x * h.z - site.u.z * h.x) * 2 * site.W;
     const into = Math.abs(site.n.dot(h)) * site.Lp + Math.abs(site.u.dot(h)) * 2 * site.W;
@@ -1561,7 +1591,7 @@ async function main() {
     if (camera.near !== value) { camera.near = value; camera.updateProjectionMatrix(); }
   }
   function capture() {
-    return { pos: camera.position.clone().sub(rig.breath), target: controls.target.clone(), fov: BASE_FOV };
+    return { pos: camera.position.clone().sub(rig.breath), target: controls.target.clone(), fov: BASE_FOV, aside: rig.aside.clone() };
   }
 
   // Start a camera move. Either an orbit-style blend between two poses, or a
@@ -1570,7 +1600,7 @@ async function main() {
     opts = opts || {};
     camera.position.sub(rig.breath);
     rig.breath.set(0, 0, 0);
-    const from = { pos: camera.position.clone(), target: rig.look.clone(), fov: camera.fov };
+    const from = { pos: camera.position.clone(), target: rig.look.clone(), fov: camera.fov, aside: rig.aside.clone() };
     const tr = { t0: performance.now(), ms: reduced ? 1 : ms, from: from, to: to, curve: opts.curve || null, done: opts.done || null };
     if (!tr.curve) {
       tr.a = new THREE.Spherical().setFromVector3(from.pos.clone().sub(from.target));
@@ -1582,7 +1612,7 @@ async function main() {
     rig.tr = tr;
     controls.enabled = false;
   }
-  const tmpSph = new THREE.Spherical(), tmpOff = new THREE.Vector3();
+  const tmpSph = new THREE.Spherical(), tmpOff = new THREE.Vector3(), CENTRED = new THREE.Vector2();
   function stepTransition(now) {
     const tr = rig.tr;
     const k = clamp((now - tr.t0) / tr.ms, 0, 1), e = EASE(k);
@@ -1597,6 +1627,12 @@ async function main() {
     camera.lookAt(rig.look);
     const fov = lerp(tr.from.fov, tr.to.fov, e);
     if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    const aside = tr.to.aside || CENTRED;
+    if (!rig.aside.equals(aside)) {
+      const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
+      rig.aside.lerpVectors(tr.from.aside, aside, e);
+      camera.setViewOffset(w, h, rig.aside.x * w, rig.aside.y * h, w, h);
+    }
     if (k >= 1) {
       rig.tr = null;
       if (rig.level === 3) {
@@ -1654,7 +1690,6 @@ async function main() {
     } else {
       // Level 3: sweep down onto the main road, turn left into the lane mouth
       // (India drives on the left) and stop at driver eye level (1.4 m).
-      if (!saved2) { rig.saved2 = lanePose(site); rig.saved2.laneId = laneId; }
       setNear(0.2);
       const to = streetPose(site);
       const curve = new THREE.CatmullRomCurve3([
@@ -1844,7 +1879,7 @@ async function main() {
     if (band.version === app.state.version && ++band.age < 20) return band;
     band.version = app.state.version; band.age = 0;
     band.top = topEl.offsetTop + topEl.offsetHeight + 6;
-    band.bottom = Math.min(h, dockInner.parentNode.getBoundingClientRect().top) - 6;
+    band.bottom = mapEnd().bottom - 6;
     return band;
   }
   // Lane pills never sit on top of each other, under the top bar or behind
@@ -1921,7 +1956,6 @@ async function main() {
   }
 
   const tipEl = document.getElementById('tooltip');
-  const bottomDock = document.getElementById('dock');
   const tip = { x: 0, y: 0, shown: false, key: '' };
   function updateTooltip(dt) {
     if (!hover.key) {
@@ -1935,12 +1969,10 @@ async function main() {
         : app.tooltipHTML('lane', hover.lane.id, hover.bay ? hover.bay.label : null);
     }
     const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
-    // The tooltip must never sit on, or slide behind, the bottom dock.
-    const dockRect = bottomDock ? bottomDock.getBoundingClientRect() : null;
-    const dockTop = dockRect && dockRect.height > 0 ? dockRect.top : window.innerHeight;
-    const floor = Math.min(window.innerHeight, dockTop) - 8;
+    // The tooltip must never sit on, or slide behind, the dock.
+    const end = mapEnd(), floor = end.bottom - 8;
     let tx = pointer.x + 18, ty = pointer.y + 20;
-    if (tx + tw > window.innerWidth - 8) tx = pointer.x - tw - 14;
+    if (tx + tw > end.right - 8) tx = Math.max(8, pointer.x - tw - 14);
     if (ty + th > floor) ty = pointer.y - th - 14;                  // flip above the cursor
     ty = Math.max(8, Math.min(ty, floor - th));
     if (!tip.shown) {
@@ -1966,6 +1998,7 @@ async function main() {
     if (Math.abs(camera.aspect - fittedAspect) < 0.04) return;
     // The window changed shape (phone rotated, pane resized): frame things again.
     const first = fittedAspect === 0;
+    if (!first && !canvas.clientWidth) return;                   // the list is showing: wake() asks again
     fittedAspect = camera.aspect;
     rig.saved1 = rig.saved2 = null;
     if (first) return;
