@@ -11,7 +11,9 @@ import json
 import re
 import os
 import random
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -250,6 +252,124 @@ def test_driver_view_has_a_lite_list_mode(client):
     token = held.json()["hold"]["token"]
     assert client.post(f"/api/lanes/{lane['id']}/release", json={"token": token}).status_code == 200
     assert client.post(f"/api/lanes/{lane['id']}/report", json={"reason": "full"}).status_code == 200
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="runs the map's JavaScript in Node")
+
+
+def run_map_code(client, start, end, check, *args):
+    """Run `check` in Node, with the driver page's own code from `start` to `end` in place of PAGE_CODE."""
+    code = start + client.get("/").text.split(start, 1)[1].split(end, 1)[0]
+    run = subprocess.run(["node", "--input-type=module", "-e", check.replace("PAGE_CODE", code), *map(str, args)],
+                         capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    return run.stdout.strip()
+
+
+# 500 crowded maps. Prints how many ended with a name covered or off the map.
+CROWDED_MAPS = """
+const [W, top, bottom] = process.argv.slice(1).map(Number), H = 32, canvas = { clientWidth: W };
+const freeBand = () => ({ top, bottom }), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+PAGE_CODE
+let seed = 7, wrong = 0;
+const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+for (let map = 0; map < 500; map++) {
+  const spread = 0.1 + 0.8 * random();                      // from one tight knot to the whole screen
+  const names = [150, 245, 270, 265, 240].map((width) => {  // the five sample lanes, in pixels
+    const half = Math.min(width, W * 0.62) / 2;
+    const x = clamp(W / 2 + (random() - 0.5) * W * spread, half + 6, W - half - 6);
+    return { x, y: top + (bottom - top) * (0.5 + (random() - 0.5) * 1.6 * spread), half: half + 6, height: H, real: half };
+  });
+  arrange(names, 0);
+  wrong += names.some((a, i) => !(a.y - H > top - 1 && a.y < bottom + 1 && a.x - a.real > -1 && a.x + a.real < W + 1)
+    || names.some((b, j) => j > i && Math.abs(a.x - b.x) < a.real + b.real && Math.abs(a.y - b.y) < H));
+}
+console.log(wrong);
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("width, top, bottom", [
+    pytest.param(844, 83, 256, id="iphone-sideways"),
+    pytest.param(800, 83, 200, id="android-sideways"),
+    pytest.param(640, 83, 200, id="small-phone-sideways"),
+    pytest.param(390, 110, 600, id="phone-upright"),
+    pytest.param(1366, 110, 590, id="laptop"),
+])
+def test_lane_names_on_the_map_never_cover_each_other(client, width, top, bottom):
+    assert run_map_code(client, "  function arrange(spots, h) {", "  let labelsOff", CROWDED_MAPS, width, top, bottom) == "0"
+
+
+# Five names from a real view, moved by a rounding error at a time. The third one fits exactly between two
+# others. Prints every height it was given: more than one means it flickers on screen.
+EXACT_FIT = """
+const canvas = { clientWidth: 932 }, freeBand = () => ({ top: 88.8, bottom: 354 }), heights = new Set();
+PAGE_CODE
+for (let k = 0; k < 500; k++) {
+  const names = [[385.2, 166.2, 86.5], [533.3, 189.3, 140.5], [617, 190.8, 134.5], [615.9, 149.7, 142.5], [548.1, 154.8, 126]]
+    .map(([x, y, half]) => ({ x, y: y + k * 1e-13, half, height: 32 })), third = names[2];
+  arrange(names, 0);
+  heights.add(Math.round(third.y));
+}
+console.log(...heights);
+"""
+
+
+@needs_node
+def test_a_lane_name_that_fits_exactly_does_not_flicker(client):
+    assert run_map_code(client, "  function arrange(spots, h) {", "  let labelsOff", EXACT_FIT) == "222"
+
+
+# The real three.js and a minute of the camera's idle sway from each of 200 views. Prints how often a name
+# jumped, and how often the camera was not put back.
+IDLE_SWAY = r"""
+const THREE = await import("data:text/javascript;base64," + (await import("node:fs")).readFileSync(process.argv[1], "base64"));
+const [W, H] = process.argv.slice(2).map(Number), { Vector3, MathUtils: { clamp } } = THREE;
+const camera = new THREE.PerspectiveCamera(45, W / H, 1, 2000), canvas = { clientWidth: W, clientHeight: H }, narrow = false;
+const topEl = { offsetTop: 20, offsetHeight: 56 }, dockInner = { parentNode: { getBoundingClientRect: () => ({ top: H - 70 }) } };
+const app = { state: { version: 1 } };
+const rig = { level: 1, tr: null, breath: new Vector3() }, labelsEl = { classList: { toggle() {} } };
+const names = [[-60, -40, 150], [20, -50, 245], [50, -20, 270], [-20, 10, 265], [10, 60, 240]].map(([x, z, offsetWidth]) =>
+  ({ labelPos: new Vector3(x, 5, z), offsetWidth, offsetHeight: 32, style: { transform: "translate(0px,0px)" } }));
+const world = { sites: names.map((name, id) => ({ id, labelPos: name.labelPos })), roadLabels: [] };
+const document = { getElementById: (id) => names[id.slice(4)] };
+PAGE_CODE
+let seed = 7, jumps = 0, astray = 0;
+const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+for (let view = 0; view < 200; view++) {
+  const rest = new Vector3().setFromSphericalCoords(55 + 150 * random(), 0.3 + 0.8 * random(), 6.28 * random());
+  camera.position.copy(rest);
+  camera.lookAt(0, 0, 0);
+  let before = null;
+  for (let t = 0; t < 60; t += 0.2) {
+    rig.breath.set(Math.sin(t * 0.31) * 1.4, Math.sin(t * 0.23) * 0.9, Math.cos(t * 0.27) * 1.4);
+    const swayed = rest.clone().add(rig.breath);
+    camera.position.copy(swayed);
+    camera.updateMatrixWorld();
+    placeLabels();
+    const now = names.map((name) => name.style.transform.match(/[-.\d]+(?=px)/g).map(Number));
+    if (before) jumps += now.filter(([x, y], i) => Math.hypot(x - before[i][0], y - before[i][1]) > 10).length;
+    before = now;
+    astray += camera.position.distanceTo(swayed) > 1e-9;
+  }
+}
+console.log(jumps, astray);
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("size", ["780x264", "932x430"])      # names share rows on the first, stack on the second
+def test_lane_names_hold_still_while_nobody_touches_the_map(client, size):
+    three = ROOT / "static/vendor/three/three.module.min.js"
+    assert run_map_code(client, "  const proj = new THREE.Vector3();", "  const tipEl = ", IDLE_SWAY, three, *size.split("x")) == "0 0"
+
+
+def test_a_phone_held_sideways_keeps_room_for_the_map(client):
+    short = client.get("/").text.split("@media (max-height: 480px) {", 1)[1].split("\n    }\n", 1)[0]
+    # The overview panel is one row that scrolls sideways, and road names stay off the map.
+    for rule in (".ov, .pills { flex-wrap: nowrap; }", "overflow-x: auto;",
+                 ".ov ~ .hint, .ov ~ .legend, .road-label { display: none; }"):
+        assert rule in short, rule
 
 
 def test_only_the_view_on_screen_has_a_hold_timer(client):

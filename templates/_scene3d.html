@@ -1850,26 +1850,51 @@ async function main() {
   // Lane pills never sit on top of each other, under the top bar or behind
   // the dock - on a phone several lanes project to almost the same place.
   function arrange(spots, h) {
-    const free = freeBand(h);
-    spots.sort(function (a, b) { return a.y - b.y; });
-    for (let i = 1; i < spots.length; i++) {
-      const s = spots[i];
-      for (let pass = 0; pass < spots.length; pass++) {
-        let moved = false;
-        for (let j = 0; j < i; j++) {
-          const o = spots[j];
-          if (Math.abs(s.x - o.x) < s.half + o.half - 4 && Math.abs(s.y - o.y) < s.height + 4) {
-            s.y = o.y + s.height + 4;
-            moved = true;
+    const free = freeBand(h), gap = 4;
+    const pitch = spots.reduce(function (most, s) { return Math.max(most, s.height); }, 0) + gap;
+    const rows = Math.max(1, Math.floor((free.bottom - free.top + gap) / pitch));
+    // Push each pill clear of the ones placed before it: down (1) or up (-1).
+    function push(way) {
+      spots.sort(function (a, b) { return way * (a.y - b.y); });
+      for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        s.y = way > 0 ? Math.max(s.y, free.top + s.height) : Math.min(s.y, free.bottom);
+        for (let pass = 0; pass < i; pass++) {
+          for (let j = 0; j < i; j++) {
+            const o = spots[j];
+            // Half a pixel to spare: a pill that just fits between two others must not flicker.
+            if (Math.abs(s.x - o.x) < s.half + o.half - 4 && Math.abs(s.y - o.y) < pitch - 0.5) s.y = o.y + way * pitch;
           }
         }
-        if (!moved) break;
       }
     }
-    if (!spots.length) return;
-    const lowest = spots[spots.length - 1].y;
-    const lift = Math.max(0, lowest - free.bottom);                 // slide the stack up, off the dock
-    spots.forEach(function (s) { s.y = Math.max(free.top + s.height, s.y - lift); });
+    if (rows >= spots.length) {
+      push(1);
+      push(-1);                               // the lowest may have run into the dock
+      return;
+    }
+    // A phone held sideways is too short to stack them all, so they share rows and
+    // use the width. Each takes the nearest row with room for it, then the pills
+    // in a row move apart, keeping the order of their lanes.
+    const w = canvas.clientWidth, shelf = [];
+    for (let r = 1; r <= rows; r++) shelf.push({ y: free.top + r * pitch - gap, used: 0, pills: [] });
+    spots.sort(function (a, b) { return a.y - b.y; });
+    spots.forEach(function (s) {
+      const open = shelf.filter(function (row) { return row.used + 2 * s.half <= w; });
+      const row = (open.length ? open : shelf).reduce(function (a, b) {
+        return Math.abs(b.y - s.y) < Math.abs(a.y - s.y) ? b : a;
+      });
+      row.pills.push(s);
+      row.used += 2 * s.half;
+      s.y = row.y;
+    });
+    shelf.forEach(function (row) {
+      let edge = 0;
+      row.pills.sort(function (a, b) { return a.x - b.x; });
+      row.pills.forEach(function (s) { s.x = Math.max(s.x, edge + s.half); edge = s.x + s.half; });
+      edge = w;                               // and back from the right, to stay on screen
+      row.pills.reverse().forEach(function (s) { s.x = Math.min(s.x, edge - s.half); edge = s.x - s.half; });
+    });
   }
   let labelsOff = null;
   function placeLabels() {
@@ -1877,6 +1902,10 @@ async function main() {
     if (off !== labelsOff) { labelsOff = off; labelsEl.classList.toggle('off', off); }
     if (off && !rig.tr) return;
     const w = canvas.clientWidth, h = canvas.clientHeight, spots = [];
+    // Names are placed for the camera at rest: if they followed its ambient sway,
+    // they would hop from row to row while nobody touches the map.
+    camera.position.sub(rig.breath);
+    camera.updateMatrixWorld();
     world.sites.forEach(function (site) {
       const el = document.getElementById('lbl-' + site.id);
       const s = el && spot(el, site.labelPos, w, h);
@@ -1884,11 +1913,11 @@ async function main() {
     });
     arrange(spots, h);
     spots.forEach(moveTo);
-    if (narrow) return;                         // road names are hidden on a phone: too crowded
-    world.roadLabels.forEach(function (r) {
+    if (!narrow) world.roadLabels.forEach(function (r) {      // hidden on a phone: too crowded
       const s = spot(r.el, r.pos, w, h);
       if (s) moveTo(s);
     });
+    camera.position.add(rig.breath);            // render() updates the matrices again
   }
 
   const tipEl = document.getElementById('tooltip');

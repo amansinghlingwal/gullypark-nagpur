@@ -320,7 +320,13 @@
     @media (max-height: 480px) {
       #sample { line-height: 1.15rem; }
       #top, #slow, #toast, #lite-inner { margin-top: 0.55rem; }
+      #dock { max-width: none; width: calc(100vw - 1.5rem - env(safe-area-inset-left) - env(safe-area-inset-right)); }
       #dock-inner { padding-block: 0.5rem; }
+      /* The overview is one row that scrolls sideways, like the top bar. */
+      .ov, .pills { flex-wrap: nowrap; }
+      .total, .pill { flex: none; }
+      .pills { min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+      .ov ~ .hint, .ov ~ .legend, .road-label { display: none; }
     }
     @media (prefers-reduced-motion: reduce) {
       #dock, #dock.morph #dock-inner, #toast, #veil { transition: none; animation: none; }

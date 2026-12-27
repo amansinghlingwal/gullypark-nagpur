@@ -141,8 +141,9 @@ docker run --rm -p 8000:8000 gullypark
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-241 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
-rate limits, request-size cap, security headers, input checks).
+250 tests cover the parking logic, every page, the three languages, and the security rules (PINs,
+rate limits, request-size cap, security headers, input checks). Eight of them run the map's own
+JavaScript in Node and are skipped if Node is not installed.
 
 ## Settings
 
