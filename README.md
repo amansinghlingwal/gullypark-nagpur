@@ -7,6 +7,12 @@ nearby sit empty. GullyPark helps a driver **find** a legal side lane, **see** w
 right now, and **trust** it enough to park there. It needs no sensors or cameras: a printed board
 with a QR code at the lane mouth, and one warden with a phone who recounts each lane on a round.
 
+| Wide screens get a 3D map | Phones get a simple list |
+|---|---|
+| <img src="docs/app-desktop.png" width="560" alt="3D night map of Nagpur's side lanes with the number of free bays in each"> | <img src="docs/app-phone.png" width="180" alt="Phone list: WHC Road Lane 3 has 9 of 12 car bays free, with a button to hold a spot for 10 minutes"> |
+
+The lanes and counts in these screenshots are sample data.
+
 ## Run it (about two minutes)
 
 Needs **Python 3.11 or newer** (built and tested on 3.14; the pinned packages refuse older versions). Everything else is bundled; the app works offline.
